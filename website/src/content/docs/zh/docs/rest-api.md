@@ -13,24 +13,32 @@ description: REST API、收信规则格式和 Webhook
 |---|---|---|
 | GET | `/api/v1/me` | 当前凭证的 `kind`（`apiKey` 或 `session`）、`scopes`、`accountIds`（`null` 表示全部邮箱）。API Key 另带审计用的 `keyId` |
 | GET | `/api/v1/accounts` | 邮箱列表、状态、未读数和历史同步窗口 `syncSinceDays`（0 表示全部历史） |
-| GET | `/api/v1/folders?account=` | 文件夹 |
-| GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=` | 会话列表，`view` 为 `inbox` `important` `unread` `starred` `sent` `junk` `all` |
-| GET | `/api/v1/threads/:threadId` | 会话详情 |
+| GET | `/api/v1/folders?account=` | 文件夹、远端 `totalCount`、本地 `localCount`、用途 `specialUse` 和同步开关 `syncEnabled` |
+| GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=&limit=` | 会话视图支持 `inbox` `important` `unread` `starred` `sent` `junk` `all` `risky` 和 `waiting`，常规游标分页每页最多 100 个会话。邮件搜索支持其中除 `waiting` 外的视图。 |
+| GET | `/api/v1/threads/:threadId` | 会话详情含 `messages`、`copyThreadIds` 和 `copiesFlagged` |
 | GET | `/api/v1/messages?q=&account=&folder=&view=&cursor=&limit=&dedupe=&include=` | 扁平邮件搜索 |
-| GET | `/api/v1/messages/:id?format=text` | 邮件详情 |
-| GET | `/api/v1/messages/:id/attachments/:index` | 附件下载 |
+| GET | `/api/v1/messages/:id?format=text` | 详情含 `labels`、`security`、`insight`、`translation`、`followUp` 和 `unsubscribe`。用 `format=text` 省略 HTML。 |
+| GET | `/api/v1/messages/:id/attachments/:index` | 按从 0 开始的索引下载。可预览的类型支持 `inline=1`。 |
 | GET | `/api/v1/messages/:id/raw` | 原始 .eml |
 | POST | `/api/v1/search/semantic` | `{q, limit?}` 自然语言搜索（需启用 AI） |
-| POST | `/api/v1/threads/batch` | `{threadIds, action}`，`read` `unread` `star` `unstar` `archive` `trash`（organize） |
+| POST | `/api/v1/threads/batch` | `{threadIds, action}`，最多 500 个会话，支持 `read` `unread` `star` `unstar` `archive` `inbox` `trash` `delete` `dismiss_needs_reply` `restore_needs_reply`（organize） |
 | POST | `/api/v1/threads/mark-read` | `{view?, account?, folder?, q?}` 把筛选结果全部标为已读（organize） |
-| POST | `/api/v1/messages/batch` | `{ids, action, folderId?}`，另支持 `junk` `inbox` `move`（organize） |
+| POST | `/api/v1/messages/batch` | `{ids, action, folderId?}`，最多 1000 封。支持所有会话批量操作及 `junk`、`move`。移动时需提供 `folderId`（organize）。 |
+| GET | `/api/v1/labels` | 标签的多语言名称和描述、颜色、来源、置顶状态、总数和未读数 |
+| GET | `/api/v1/categories` | 内置分类的搜索键、多语言名称、描述和颜色 |
+| PUT | `/api/v1/messages/:id/labels` | `{add?, remove?}` 为标签 id 数组，各最多 50 项（organize） |
+| POST | `/api/v1/threads/labels` | `{threadIds, add?, remove?}` 批量修改最多 500 个会话的标签（organize） |
+| POST | `/api/v1/messages/:id/translate` | 译为设置中的目标语言。传 `{force:true}` 可刷新缓存译文（read，需启用 AI）。 |
+| POST | `/api/v1/messages/:id/reanalyze` | 重新排队做 AI 分析，返回 HTTP 202 和 `{queued:true}`（organize） |
+| PUT / DELETE | `/api/v1/messages/:id/follow-up` | 传 `{dueAt}` 设置提醒、`{done:true}` 标为完成，或用 DELETE 清除（organize） |
+| POST | `/api/v1/messages/:id/unsubscribe` | 一键退订、排队发送退订邮件，或返回由用户打开的退订链接（send） |
 | GET | `/api/v1/stats` | 概况 |
-| GET | `/api/v1/analytics?days=7\|30\|90\|365` | 分析看板数据 |
-| GET | `/api/v1/reports?kind=daily\|weekly` | 日报 / 周报列表 |
+| GET | `/api/v1/analytics?days=7\|30\|90\|365` | 分析看板数据（需能访问全部邮箱） |
+| GET | `/api/v1/reports?kind=daily\|weekly` | 日报 / 周报列表（需能访问全部邮箱，可传 `limit`） |
 | GET | `/api/v1/reports/:id` | 报告详情 |
 | GET | `/api/v1/contacts?q=&page=&pageSize=&sort=&ignored=&people=` | 写信时的地址联想，带 `page` 时分页返回通讯录 |
-| GET | `/api/v1/subscriptions?days=&filter=&page=&pageSize=&sort=&order=` | 订阅发件人，分页 |
-| GET | `/api/v1/events` | SSE：`messages.new` `messages.updated` `account.status` `drafts.updated` |
+| GET | `/api/v1/subscriptions?days=&filter=&page=&pageSize=&sort=&order=` | 不传 `page` 返回数组，传入后返回 `{items,total,counts}`。按 `all`、`ignored`、`unsubscribed` 筛选，按 `count`、`openRate`、`lastDate` 升降序（`asc` / `desc`）排列。 |
+| GET | `/api/v1/events` | SSE：`messages.new` `messages.updated` `account.status` `drafts.updated` `followups.updated` |
 
 ### 邮件搜索
 
@@ -48,15 +56,18 @@ description: REST API、收信规则格式和 Webhook
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/drafts?status=&thread=` | 草稿与发件记录 |
+| GET | `/api/v1/drafts?status=&thread=&limit=` | 草稿与发件记录。多个状态用逗号分隔，默认 100 条，最多 200 条。 |
 | GET | `/api/v1/drafts/:id` | 草稿详情，`preview` 为最终发出的纯文本 |
-| POST | `/api/v1/drafts` | `{mode, sourceMessageId?, accountId?, to, cc, bcc, subject, body, includeQuote}`，`mode` 为 `new` `reply` `replyAll` `forward`（draft） |
+| POST | `/api/v1/drafts` | `{mode, sourceMessageId?, accountId?, fromAddress?, to?, cc?, bcc?, subject?, body?, followUpDays?, includeQuote?}`，`mode` 为 `new` `reply` `replyAll` `forward`（draft） |
 | PATCH / DELETE | `/api/v1/drafts/:id` | 修改 / 删除草稿（draft） |
-| POST / DELETE | `/api/v1/drafts/:id/attachments[/:index]` | 上传（multipart，字段 `file`）/ 删除附件（draft） |
-| POST | `/api/v1/drafts/:id/submit` | 提交审批（draft） |
-| POST | `/api/v1/drafts/:id/send` | 放入发送队列 `{delaySec?, sendAt?}`（send） |
+| POST | `/api/v1/drafts/:id/attachments` | 上传附件（multipart，字段 `file`，draft） |
+| DELETE | `/api/v1/drafts/:id/attachments/:index` | 按索引移除附件（draft） |
+| POST | `/api/v1/drafts/:id/submit` | 提交审批，可附 `{note}`（draft） |
+| POST | `/api/v1/drafts/:id/send` | 放入发送队列 `{delaySec?, sendAt?, revision?}`（send） |
 | POST | `/api/v1/drafts/:id/cancel` | 撤销发送（draft） |
-| POST | `/api/v1/drafts/:id/reject` | 拒绝待审批邮件（仅网页登录态） |
+| POST | `/api/v1/drafts/:id/reject` | 拒绝待审批邮件，可附 `{reason}`（仅网页登录态） |
+
+`fromAddress` 可选发件账户的主地址或已配置的别名。`followUpDays` 为 1–60 天，传 `null` 清除提醒。草稿还支持 `bodyHtml`、`bodyFormat`（`rich` 或 `html`）、`includeSignature` 和 `note`。回复或转发时需传 `sourceMessageId`。网页批准待审批草稿时，将已审阅的 `revision` 随发送请求提交。
 
 ## 收信规则
 

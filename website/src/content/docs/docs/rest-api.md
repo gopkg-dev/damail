@@ -13,24 +13,32 @@ Message details, attachments and raw `.eml` downloads fetch and cache the comple
 |---|---|---|
 | GET | `/api/v1/me` | Credential `kind` (`apiKey` or `session`), `scopes` and `accountIds` (`null` means all mailboxes). API keys also return their audit `keyId` |
 | GET | `/api/v1/accounts` | Mailboxes, status, unread counts and the history window `syncSinceDays` (0 means all history) |
-| GET | `/api/v1/folders?account=` | Folders |
-| GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=` | Threads; `view` is `inbox` `important` `unread` `starred` `sent` `junk` `all` |
-| GET | `/api/v1/threads/:threadId` | Thread detail |
+| GET | `/api/v1/folders?account=` | Folders with remote `totalCount`, local `localCount`, `specialUse` and `syncEnabled` |
+| GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=&limit=` | Thread views include `inbox` `important` `unread` `starred` `sent` `junk` `all` `risky` and `waiting`. Cursor pages normally hold up to 100 threads. Message search supports the same views except `waiting`. |
+| GET | `/api/v1/threads/:threadId` | Thread detail with `messages`, `copyThreadIds` and `copiesFlagged` |
 | GET | `/api/v1/messages?q=&account=&folder=&view=&cursor=&limit=&dedupe=&include=` | Flat message search |
-| GET | `/api/v1/messages/:id?format=text` | Message detail |
-| GET | `/api/v1/messages/:id/attachments/:index` | Download an attachment |
+| GET | `/api/v1/messages/:id?format=text` | Includes `labels`, `security`, `insight`, `translation`, `followUp` and `unsubscribe`. Use `format=text` to omit HTML. |
+| GET | `/api/v1/messages/:id/attachments/:index` | Download by zero-based index. Use `inline=1` for supported preview types. |
 | GET | `/api/v1/messages/:id/raw` | Raw .eml |
 | POST | `/api/v1/search/semantic` | `{q, limit?}` natural-language search (needs AI) |
-| POST | `/api/v1/threads/batch` | `{threadIds, action}`: `read` `unread` `star` `unstar` `archive` `trash` (organize) |
+| POST | `/api/v1/threads/batch` | `{threadIds, action}`, up to 500 threads. Actions include `read` `unread` `star` `unstar` `archive` `inbox` `trash` `delete` `dismiss_needs_reply` `restore_needs_reply` (organize) |
 | POST | `/api/v1/threads/mark-read` | `{view?, account?, folder?, q?}` mark everything matching as read (organize) |
-| POST | `/api/v1/messages/batch` | `{ids, action, folderId?}`, also `junk` `inbox` `move` (organize) |
+| POST | `/api/v1/messages/batch` | `{ids, action, folderId?}`, up to 1000 messages. All thread batch actions plus `junk` and `move`. Supply `folderId` for `move` (organize). |
+| GET | `/api/v1/labels` | Labels with localized names and descriptions, color, source, pinned state, total and unread counts |
+| GET | `/api/v1/categories` | Built-in categories with search key, localized names, descriptions and colors |
+| PUT | `/api/v1/messages/:id/labels` | `{add?, remove?}` arrays of label ids, up to 50 each (organize) |
+| POST | `/api/v1/threads/labels` | `{threadIds, add?, remove?}` applies label changes to up to 500 threads (organize) |
+| POST | `/api/v1/messages/:id/translate` | Translate into the configured language. Send `{force:true}` to refresh a cached translation (read, needs AI). |
+| POST | `/api/v1/messages/:id/reanalyze` | Queue a new AI analysis, returning HTTP 202 and `{queued:true}` (organize) |
+| PUT / DELETE | `/api/v1/messages/:id/follow-up` | Set `{dueAt}`, mark complete with `{done:true}`, or DELETE to clear (organize) |
+| POST | `/api/v1/messages/:id/unsubscribe` | Unsubscribe by one-click request or queued mail, or return a link for the user to open (send) |
 | GET | `/api/v1/stats` | Overview |
-| GET | `/api/v1/analytics?days=7\|30\|90\|365` | Analytics data |
-| GET | `/api/v1/reports?kind=daily\|weekly` | Daily / weekly reports |
+| GET | `/api/v1/analytics?days=7\|30\|90\|365` | Analytics data (all-mailbox access) |
+| GET | `/api/v1/reports?kind=daily\|weekly` | Daily / weekly reports (all-mailbox access, optional `limit`) |
 | GET | `/api/v1/reports/:id` | Report detail |
 | GET | `/api/v1/contacts?q=&page=&pageSize=&sort=&ignored=&people=` | Address autocomplete, or a contact directory when `page` is supplied |
-| GET | `/api/v1/subscriptions?days=&filter=&page=&pageSize=&sort=&order=` | Newsletter senders, paginated |
-| GET | `/api/v1/events` | SSE: `messages.new` `messages.updated` `account.status` `drafts.updated` |
+| GET | `/api/v1/subscriptions?days=&filter=&page=&pageSize=&sort=&order=` | An array without `page`, or `{items,total,counts}` with it. Filter by `all`, `ignored`, `unsubscribed`. Sort by `count`, `openRate`, `lastDate` in `asc` or `desc` order. |
+| GET | `/api/v1/events` | SSE: `messages.new` `messages.updated` `account.status` `drafts.updated` `followups.updated` |
 
 ### Message search
 
@@ -48,15 +56,18 @@ With only `q`, autocomplete returns an address array. An empty query returns `[]
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/v1/drafts?status=&thread=` | Drafts and outbox |
+| GET | `/api/v1/drafts?status=&thread=&limit=` | Drafts and outbox. Comma-separated statuses, default limit 100, maximum 200. |
 | GET | `/api/v1/drafts/:id` | Draft detail; `preview` is the final plain text |
-| POST | `/api/v1/drafts` | `{mode, sourceMessageId?, accountId?, to, cc, bcc, subject, body, includeQuote}`; `mode` is `new` `reply` `replyAll` `forward` (draft) |
+| POST | `/api/v1/drafts` | `{mode, sourceMessageId?, accountId?, fromAddress?, to?, cc?, bcc?, subject?, body?, followUpDays?, includeQuote?}`; `mode` is `new` `reply` `replyAll` `forward` (draft) |
 | PATCH / DELETE | `/api/v1/drafts/:id` | Update / delete a draft (draft) |
-| POST / DELETE | `/api/v1/drafts/:id/attachments[/:index]` | Upload (multipart field `file`) / remove an attachment (draft) |
-| POST | `/api/v1/drafts/:id/submit` | Submit for approval (draft) |
-| POST | `/api/v1/drafts/:id/send` | Queue for sending `{delaySec?, sendAt?}` (send) |
+| POST | `/api/v1/drafts/:id/attachments` | Upload an attachment (multipart field `file`, draft) |
+| DELETE | `/api/v1/drafts/:id/attachments/:index` | Remove an attachment by index (draft) |
+| POST | `/api/v1/drafts/:id/submit` | Submit for approval with an optional `{note}` (draft) |
+| POST | `/api/v1/drafts/:id/send` | Queue for sending `{delaySec?, sendAt?, revision?}` (send) |
 | POST | `/api/v1/drafts/:id/cancel` | Cancel sending (draft) |
-| POST | `/api/v1/drafts/:id/reject` | Reject pending mail (web session only) |
+| POST | `/api/v1/drafts/:id/reject` | Reject pending mail with an optional `{reason}` (web session only) |
+
+`fromAddress` selects the sending account’s primary address or a configured alias. Set `followUpDays` to 1–60 days, or clear it with `null`. Drafts also accept `bodyHtml`, `bodyFormat` (`rich` or `html`), `includeSignature` and `note`. Replies and forwards require `sourceMessageId`. A web session approving a pending draft sends its reviewed `revision`.
 
 ## Inbox rules
 
