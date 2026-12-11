@@ -11,11 +11,12 @@ Message details, attachments and raw `.eml` downloads fetch and cache the comple
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/v1/accounts` | Mailboxes, status and unread counts |
+| GET | `/api/v1/me` | Credential `kind` (`apiKey` or `session`), `scopes` and `accountIds` (`null` means all mailboxes). API keys also return their audit `keyId` |
+| GET | `/api/v1/accounts` | Mailboxes, status, unread counts and the history window `syncSinceDays` (0 means all history) |
 | GET | `/api/v1/folders?account=` | Folders |
 | GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=` | Threads; `view` is `inbox` `important` `unread` `starred` `sent` `junk` `all` |
 | GET | `/api/v1/threads/:threadId` | Thread detail |
-| GET | `/api/v1/messages?q=&account=&cursor=&limit=` | Flat message search |
+| GET | `/api/v1/messages?q=&account=&folder=&view=&cursor=&limit=&dedupe=&include=` | Flat message search |
 | GET | `/api/v1/messages/:id?format=text` | Message detail |
 | GET | `/api/v1/messages/:id/attachments/:index` | Download an attachment |
 | GET | `/api/v1/messages/:id/raw` | Raw .eml |
@@ -27,9 +28,21 @@ Message details, attachments and raw `.eml` downloads fetch and cache the comple
 | GET | `/api/v1/analytics?days=7\|30\|90\|365` | Analytics data |
 | GET | `/api/v1/reports?kind=daily\|weekly` | Daily / weekly reports |
 | GET | `/api/v1/reports/:id` | Report detail |
-| GET | `/api/v1/contacts?q=` | Contacts |
+| GET | `/api/v1/contacts?q=&page=&pageSize=&sort=&ignored=&people=` | Address autocomplete, or a contact directory when `page` is supplied |
 | GET | `/api/v1/subscriptions?days=&filter=&page=&pageSize=&sort=&order=` | Newsletter senders, paginated |
 | GET | `/api/v1/events` | SSE: `messages.new` `messages.updated` `account.status` `drafts.updated` |
+
+### Message search
+
+`GET /api/v1/messages` returns `{items, nextCursor}`. Keep the filters and pass `nextCursor` as the next request's `cursor` until it is `null`. The default `limit` is 30 and the maximum is 200. Risky messages carry `risk` (`suspicious` or `dangerous`). A dangerous message with high priority is reported as normal.
+
+- Use `dedupe=1` to group messages with the same Message-ID, sender address and subject. The newest message represents the group, with the highest id breaking a date tie. The `copies` array lists each other matching copy's `id`, `accountId` and `folder`, or is empty. Any unread or starred copy makes the group unread or starred. The highest risk in the group wins.
+- Request either or both fields with `include=attachments,text`. Attachment metadata contains `index`, `filename`, `contentType`, `size`, `cid` and `inline`. The `text` field contains the locally stored plain text and lowers the page limit to 50.
+- A recognized `include` also returns `truncated`. When true, the cached body and attachment list may be incomplete. Read `GET /api/v1/messages/:id` to fetch the full message.
+
+### Contacts
+
+With only `q`, autocomplete returns an address array. An empty query returns `[]`. Supply `page` (starting at 1) for `{total, items}`. Each contact has `address`, `name`, `alias`, `received`, `sent`, `lastDate` and `ignored`. The default `pageSize` is 50, up to 200. Sort by `count` (default), `recent` or `sent`. Use `ignored=1` for ignored addresses or `people=1` to exclude ignored and automated senders. Scoped keys see contacts within their mailboxes, with each contact's `ignored` status taken from the global ignore list.
 
 ## Drafts and sending
 

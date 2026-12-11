@@ -11,11 +11,12 @@ description: REST API、收信规则格式和 Webhook
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/accounts` | 邮箱列表、状态、未读数 |
+| GET | `/api/v1/me` | 当前凭证的 `kind`（`apiKey` 或 `session`）、`scopes`、`accountIds`（`null` 表示全部邮箱）。API Key 另带审计用的 `keyId` |
+| GET | `/api/v1/accounts` | 邮箱列表、状态、未读数和历史同步窗口 `syncSinceDays`（0 表示全部历史） |
 | GET | `/api/v1/folders?account=` | 文件夹 |
 | GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=` | 会话列表，`view` 为 `inbox` `important` `unread` `starred` `sent` `junk` `all` |
 | GET | `/api/v1/threads/:threadId` | 会话详情 |
-| GET | `/api/v1/messages?q=&account=&cursor=&limit=` | 扁平邮件搜索 |
+| GET | `/api/v1/messages?q=&account=&folder=&view=&cursor=&limit=&dedupe=&include=` | 扁平邮件搜索 |
 | GET | `/api/v1/messages/:id?format=text` | 邮件详情 |
 | GET | `/api/v1/messages/:id/attachments/:index` | 附件下载 |
 | GET | `/api/v1/messages/:id/raw` | 原始 .eml |
@@ -27,9 +28,21 @@ description: REST API、收信规则格式和 Webhook
 | GET | `/api/v1/analytics?days=7\|30\|90\|365` | 分析看板数据 |
 | GET | `/api/v1/reports?kind=daily\|weekly` | 日报 / 周报列表 |
 | GET | `/api/v1/reports/:id` | 报告详情 |
-| GET | `/api/v1/contacts?q=` | 联系人 |
+| GET | `/api/v1/contacts?q=&page=&pageSize=&sort=&ignored=&people=` | 写信时的地址联想，带 `page` 时分页返回通讯录 |
 | GET | `/api/v1/subscriptions?days=&filter=&page=&pageSize=&sort=&order=` | 订阅发件人，分页 |
 | GET | `/api/v1/events` | SSE：`messages.new` `messages.updated` `account.status` `drafts.updated` |
+
+### 邮件搜索
+
+`GET /api/v1/messages` 返回 `{items, nextCursor}`。保持筛选条件相同，把 `nextCursor` 作为下一页的 `cursor`，到 `null` 为止。`limit` 默认 30，上限 200。风险邮件带 `risk`（`suspicious` 或 `dangerous`），危险邮件的高优先级会降为普通。
+
+- `dedupe=1` 合并 Message-ID、发件地址和主题相同的邮件。显示日期最新的一封，同日期取 id 最大的一封。`copies` 数组列出筛选范围内的其他副本，每项含 `id`、`accountId` 和 `folder`，没有副本时为 `[]`。只要其中一封未读，整组就算未读。星标取任一封，风险取最高等级。
+- `include=attachments,text` 可任选一项或两项。`attachments` 含 `index`、`filename`、`contentType`、`size`、`cid`、`inline`，`text` 为本地纯文本正文，带正文时每页最多 50 封。
+- 指定有效的 `include` 时返回 `truncated`。若为 `true`，本地仅有预览，附件列表也可能不全。读取 `GET /api/v1/messages/:id` 可补齐整封邮件。
+
+### 通讯录
+
+仅传 `q` 时返回地址数组，空查询返回 `[]`。传 `page=1` 起按页返回 `{total, items}`，每项含 `address`、`name`、`alias`、`received`、`sent`、`lastDate`、`ignored`。`pageSize` 默认 50，上限 200。`sort` 可用 `count`（默认）、`recent` 或 `sent`。`ignored=1` 只看已忽略地址，`people=1` 筛掉忽略及自动通知地址。限定邮箱的 Key 只看到范围内的联系人，其 `ignored` 状态来自全局忽略名单。
 
 ## 草稿与发信
 
