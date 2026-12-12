@@ -338,7 +338,7 @@ async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest
 }
 
 export type SearchInclude = 'attachments' | 'text';
-type Copy = { id: number; accountId: number; folder: string };
+type Copy = { id: number; accountId: number; folder: string; phishing: MessageInsight['phishing'] };
 
 // 扁平搜索只读入库的预览，批量导出时不用逐封回源。
 export async function searchMessages(opts: ListOptions & { dedupe?: boolean; include?: SearchInclude[] }) {
@@ -383,7 +383,7 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
     const res = await db.execute<{ id: string; seen: boolean; flagged: boolean; copies: Copy[] }>(sql`
       WITH matched AS (
         SELECT ${messages.id} AS id, ${messages.date} AS date, ${messages.accountId} AS account_id, ${folders.path} AS folder,
-               ${messages.seen} AS seen, ${messages.flagged} AS flagged,
+               ${messages.seen} AS seen, ${messages.flagged} AS flagged, ${messageInsights.phishing} AS phishing,
                ${sameMailKey(sql`${messages}`, sql`${messages.id}::text`)} AS mail_key
         FROM ${messages}
         JOIN ${folders} ON ${folders.id} = ${messages.folderId}
@@ -393,7 +393,7 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
       ), grouped AS (
         SELECT (array_agg(id ORDER BY date DESC, id DESC))[1] AS id, max(date) AS date,
                bool_and(seen) AS seen, bool_or(flagged) AS flagged,
-               json_agg(json_build_object('id', id, 'accountId', account_id, 'folder', folder) ORDER BY date DESC, id DESC) AS copies
+               json_agg(json_build_object('id', id, 'accountId', account_id, 'folder', folder, 'phishing', phishing) ORDER BY date DESC, id DESC) AS copies
         FROM matched GROUP BY mail_key
       )
       SELECT id, seen, flagged, copies FROM grouped
@@ -413,15 +413,15 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
     rows = found.slice(0, limit);
   }
 
-  const ids = ({ id, copies }: { id: number; copies?: Copy[] }) => [id, ...(copies ?? []).map((c) => c.id)];
-  const risks = await risksFor(rows.flatMap((r) => ids(r).map((id) => ({ id, phishing: r.phishing }))));
-  const items = rows.map(({ phishing: _p, attachments, text, truncated, ...r }) => {
+  const risks = await risksFor(rows.flatMap((r) => [r, ...(r.copies ?? [])]));
+  const items = rows.map(({ phishing: _p, copies, attachments, text, truncated, ...r }) => {
     // 各邮箱收到的同一封邮件可能有不同的风险，保留最严重的等级。
-    const levels = ids(r).map((id) => risks.get(id));
+    const levels = [risks.get(r.id), ...(copies ?? []).map((c) => risks.get(c.id))];
     const risk = levels.includes('dangerous') ? 'dangerous' : levels.find(Boolean);
     return {
       ...r,
       priority: r.priority === 'high' && risk === 'dangerous' ? 'normal' : r.priority,
+      ...(copies ? { copies: copies.map(({ id, accountId, folder }) => ({ id, accountId, folder })) } : {}),
       ...(risk ? { risk } : {}),
       ...(include.has('attachments') ? { attachments } : {}),
       ...(include.has('text') ? { text } : {}),
