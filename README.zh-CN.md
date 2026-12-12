@@ -66,6 +66,19 @@ curl -fsSL https://damail.app/install.sh | DAMAIL_PUBLIC_URL=https://mail.exampl
 2. 选择它的权限（`read`、`organize`、`draft`、`send`、`automation`）和可访问的邮箱。
 3. 按下面的方式把 DaMail 加到客户端里。
 
+**CLI 与 Agent Skill**
+
+在 Agent 的工作目录安装 Skill（自带 CLI）。已有 DaMail 仓库时，也可以用 Node.js 20 及以上版本直接运行 CLI。
+
+```bash
+npx skills add gopkg-dev/damail
+node skills/damail/scripts/damail.mjs --help
+```
+
+也可以把下面这段话复制给 Agent。
+
+> 请用 `npx skills add gopkg-dev/damail` 安装 DaMail Skill，然后告诉我需要在我自己的终端里执行的登录命令。API Key 由我自己输入，请不要让我发给你。
+
 **Claude Code**
 
 ```bash
@@ -112,7 +125,7 @@ claude mcp add --transport http damail https://mail.example.com/mcp \
 | 使用 | [接入邮箱](https://damail.app/zh/docs/mailboxes/) · [收发邮件](https://damail.app/zh/docs/mail/) · [订阅管理](https://damail.app/zh/docs/subscriptions/) · [搜索语法](https://damail.app/zh/docs/search/) |
 | AI 功能 | [模型配置](https://damail.app/zh/docs/ai/models/) · [邮件分析](https://damail.app/zh/docs/ai/analysis/) · [分类与标签](https://damail.app/zh/docs/ai/labels/) · [AI 搜索](https://damail.app/zh/docs/ai/search/) · [AI 助手](https://damail.app/zh/docs/ai/assistant/) · [邮件翻译](https://damail.app/zh/docs/ai/translate/) · [用量与费用](https://damail.app/zh/docs/ai/usage/) |
 | 自动化 | [收信规则](https://damail.app/zh/docs/automation/rules/) · [通知渠道](https://damail.app/zh/docs/automation/notifications/) · [日报周报与统计](https://damail.app/zh/docs/automation/reports/) · [等回复与跟进提醒](https://damail.app/zh/docs/automation/follow-ups/) |
-| 接入 AI Agent | [接入 AI 助手](https://damail.app/zh/docs/assistants/) · [MCP](https://damail.app/zh/docs/mcp/) · [ChatGPT 与 OAuth](https://damail.app/zh/docs/oauth/) · [REST API](https://damail.app/zh/docs/rest-api/) |
+| 接入 AI Agent | [接入 AI 助手](https://damail.app/zh/docs/assistants/) · [MCP](https://damail.app/zh/docs/mcp/) · [ChatGPT 与 OAuth](https://damail.app/zh/docs/oauth/) · [CLI 与 Agent Skill](https://damail.app/zh/docs/cli/) · [REST API](https://damail.app/zh/docs/rest-api/) |
 | 参与开发 | [本地开发](https://damail.app/zh/docs/development/) · [发布版本](https://damail.app/zh/docs/releasing/) |
 
 ## 工作原理
