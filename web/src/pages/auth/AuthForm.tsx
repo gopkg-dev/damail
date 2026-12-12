@@ -1,3 +1,4 @@
+import { SsoLoginButtons } from '../../components/SsoIdentities';
 import {
   ArrowRightOutlined,
   CheckOutlined,
@@ -129,6 +130,7 @@ export function AuthForm({ auth, mode, logo }: Props) {
       <h2 className="auth-title">{setup ? t.auth.setupTitle : t.auth.welcome}</h2>
       <p className="auth-subtitle">{setup ? t.auth.setupHint : t.auth.welcomeSub}</p>
 
+      {!setup && <SsoLoginButtons />}
       <AuthAlert auth={auth} mode={mode} />
 
       <Form form={auth.form} layout="vertical" onFinish={auth.submit} onValuesChange={auth.onEdit} requiredMark={false} size="large" disabled={auth.busy}>

@@ -1,3 +1,6 @@
+import { attemptKeys, attemptSucceeded, tryBeginAttempt } from '../auth/password-attempts.js';
+import { recordBreakGlassLogin } from '../services/break-glass-login.js';
+import { passwordLoginAllowed } from '../sso/settings.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
@@ -5,12 +8,15 @@ import { eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type Provider from 'oidc-provider';
-import { clearSession, issueSession, readSession, type AppEnv } from '../auth/index.js';
+import { clearSession, issueSession, lockVerifiedSession, passwordChangeRequired, readSession, type AppEnv } from '../auth/index.js';
+import { revokeGrant } from './adapter.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { accounts, mcpAuthorizations, users } from '../db/schema.js';
+import { mcpAuthorizations, users } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
 import { verifyPassword } from '../lib/crypto.js';
+import { selectableMailboxes } from '../services/tenancy.js';
+import { userLock } from '../services/member-lock.js';
 import { accountOrder } from '../services/account-order.js';
 import { delegateToProvider, getOAuthProvider, isConfiguredResource, OAUTH_ROUTES } from './provider.js';
 import { consentPage, errorPage, loginPage, PAGE_CSP, type ClientInfo } from './pages.js';
@@ -47,17 +53,6 @@ function limited(c: C, bucket: string, max: number, windowMs: number) {
   b.count += 1;
   return b.count > max;
 }
-function loginFailed(c: C) {
-  const key = `login-fail:${clientIp(c)}`;
-  const now = Date.now();
-  const b = buckets.get(key);
-  buckets.set(key, b && b.until > now ? { count: b.count + 1, until: b.until } : { count: 1, until: now + 10 * 60_000 });
-}
-function loginBlocked(c: C) {
-  const b = buckets.get(`login-fail:${clientIp(c)}`);
-  return Boolean(b && b.until > Date.now() && b.count >= 10);
-}
-
 function html(c: C, body: string, status: 200 | 400 | 403 | 404 | 429 = 200) {
   c.header('Content-Security-Policy', PAGE_CSP);
   c.header('Cache-Control', 'no-store');
@@ -137,7 +132,8 @@ async function renderInteraction(p: Provider, c: C, details: Details, error?: st
   const user = uid ? await db.query.users.findFirst({ where: eq(users.id, uid), columns: { id: true, username: true } }) : undefined;
   if (!user) return html(c, loginPage({ uid: details.uid, csrf, client, error, username }));
   const { scopes } = requestedScopes(details);
-  const mailboxes = await db.select({ id: accounts.id, name: accounts.name, email: accounts.email }).from(accounts).orderBy(...accountOrder(user.id));
+  const rows = await selectableMailboxes(db, user.id);
+  const { ordered: mailboxes } = await accountOrder(db, user.id, rows);
   return html(c, consentPage({ uid: details.uid, csrf, client, username: user.username, scopes, mailboxes, error, keep }));
 }
 
@@ -222,18 +218,28 @@ export const oauthRoutes = new Hono<Env>()
     if (!csrfOk(c, form)) return html(c, errorPage(L('请求无效', 'Invalid request'), L('页面已过期，请返回重新打开授权页面。', 'This page has expired. Go back and open the authorization page again.')), 403);
     const details = await loadInteraction(p, c);
     if (!details) return expired(c);
-    if (loginBlocked(c)) return renderInteraction(p, c, details, L('尝试次数过多，请 10 分钟后再试', 'Too many attempts. Try again in 10 minutes'));
     const username = typeof form.username === 'string' ? form.username.trim().slice(0, 64) : '';
     const password = typeof form.password === 'string' ? form.password.slice(0, 200) : '';
     const user = username ? await db.query.users.findFirst({ where: eq(users.username, username) }) : undefined;
-    if (!user || !password || !(await verifyPassword(password, user.passwordHash))) {
-      loginFailed(c);
+    const keys = attemptKeys(c, user ? { userId: user.id } : { username });
+    if (!tryBeginAttempt(keys)) {
+      await recordBreakGlassLogin(user, c, false, 'rate_limited');
+      return renderInteraction(p, c, details, L('尝试次数过多，请 10 分钟后再试', 'Too many attempts. Try again in 10 minutes'));
+    }
+    if (!user || user.disabledAt || !(await passwordLoginAllowed(user)) || !password || !(await verifyPassword(password, user.passwordHash))) {
+      await recordBreakGlassLogin(user, c, false, 'invalid_credentials');
       return renderInteraction(p, c, details, L('用户名或密码错误', 'Incorrect username or password'), username);
     }
-    if (!(await issueSession(c, user))) {
-      loginFailed(c);
+    attemptSucceeded(keys);
+    if (user.mustChangePassword) {
+      await recordBreakGlassLogin(user, c, false, 'password_change_required');
+      return passwordChangeRequired(c);
+    }
+    if (!(await issueSession(c, user, 'password'))) {
+      await recordBreakGlassLogin(user, c, false, 'invalid_credentials');
       return renderInteraction(p, c, details, L('用户名或密码错误', 'Incorrect username or password'), username);
     }
+    await recordBreakGlassLogin(user, c, true);
     return c.redirect(`${INTERACTION_PATH}/${details.uid}`, 303);
   })
   .post(`${INTERACTION_PATH}/:uid/switch`, async (c) => {
@@ -274,7 +280,8 @@ export const oauthRoutes = new Hono<Env>()
 
     let accountIds: number[] | null = null;
     if (form.mailboxes === 'selected') {
-      const existing = await db.select({ id: accounts.id }).from(accounts);
+      const existing = await selectableMailboxes(db, userId);
+      if ([...chosen].some((id) => !existing.some((a) => a.id === id))) return c.json({ error: 'invalid_account_ids' }, 400);
       accountIds = existing.map((a) => a.id).filter((id) => chosen.has(id));
       if (!accountIds.length) return renderInteraction(p, c, details, L('选择“指定邮箱”时，请至少勾选一个邮箱', 'When choosing "Selected mailboxes", select at least one mailbox'), undefined, keep);
     }
@@ -290,10 +297,22 @@ export const oauthRoutes = new Hono<Env>()
       if (rejected.length) grant.rejectResourceScope(config.mcpOAuth.resource, rejected.join(' '));
       if (requested.offline) grant.addOIDCScope('offline_access');
       const grantId = await grant.save();
-      const [row] = await db
-        .insert(mcpAuthorizations)
-        .values({ grantId, userId, clientId, clientName: client.clientName, resource: config.mcpOAuth.resource, scopes, accountIds })
-        .returning({ id: mcpAuthorizations.id });
+      const row = await db.transaction(async (tx) => {
+        await userLock(tx);
+        if (!(await lockVerifiedSession(c, tx))) return undefined;
+        if (accountIds) {
+          const allowed = new Set((await selectableMailboxes(tx, userId)).map(a => a.id));
+          if (accountIds.some(id => !allowed.has(id))) return undefined;
+        }
+        const [created] = await tx.insert(mcpAuthorizations)
+          .values({ grantId, userId, clientId, clientName: client.clientName, resource: config.mcpOAuth.resource, scopes, accountIds })
+          .returning({ id: mcpAuthorizations.id });
+        return created;
+      });
+      if (!row) {
+        await revokeGrant(grantId, 'password_reset');
+        return c.json({ error: 'unauthorized' }, 401);
+      }
       audit(`user:${userId}`, 'mcp_oauth.grant', { target: `oauth:${row!.id}`, detail: { clientId, scopes, accountIds } });
       return await finish(p, c, { login: { accountId: String(userId), remember: false }, consent: { grantId } });
     } finally {

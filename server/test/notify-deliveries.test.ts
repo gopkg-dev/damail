@@ -2,7 +2,7 @@
  * 全渠道推送记录接口：筛选（渠道 / 状态 / 事件）、关联渠道名称（已删除渠道返回 null）、按 id 倒序游标分页。
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';
 
 type DeliveryItem = {
@@ -47,8 +47,8 @@ before(async () => {
   const [c1, c2] = await env.db
     .insert(env.schema.channels)
     .values([
-      { name: '主通知', type: 'webhook', configEnc: enc, events: ['message.important'], enabled: true },
-      { name: '告警群', type: 'webhook', configEnc: enc, events: ['account.error'], enabled: true },
+      { userId: env.users.alice.id, name: '主通知', type: 'webhook', configEnc: enc, events: ['message.important'], enabled: true },
+      { userId: env.users.alice.id, name: '告警群', type: 'webhook', configEnc: enc, events: ['account.error'], enabled: true },
     ])
     .returning();
   ch1Id = c1!.id;
@@ -62,14 +62,14 @@ before(async () => {
       { type: 'process_message', payload: { messageId: 1 }, status: 'done', attempts: 1, finishedAt },
       {
         type: 'notify',
-        payload: { channelId: ch1Id, notice: { event: 'message.important', title: '重要邮件 1', body: 'body 1' } },
+        payload: { userId: env.users.alice.id, channelId: ch1Id, notice: { event: 'message.important', title: '重要邮件 1', body: 'body 1' } },
         status: 'done',
         attempts: 1,
         finishedAt,
       },
       {
         type: 'notify',
-        payload: { channelId: ch1Id, notice: { event: 'message.verification', title: '验证码 2', body: 'body 2' } },
+        payload: { userId: env.users.alice.id, channelId: ch1Id, notice: { event: 'message.verification', title: '验证码 2', body: 'body 2' } },
         status: 'failed',
         attempts: 3,
         error: 'upstream 502',
@@ -77,14 +77,14 @@ before(async () => {
       },
       {
         type: 'notify',
-        payload: { channelId: ch2Id, notice: { event: 'account.error', title: '账户异常 3', body: 'body 3' } },
+        payload: { userId: env.users.alice.id, channelId: ch2Id, notice: { event: 'account.error', title: '账户异常 3', body: 'body 3' } },
         status: 'queued',
         attempts: 0,
       },
       // 指向已删除的渠道：channelName 应为 null
       {
         type: 'notify',
-        payload: { channelId: 999999, notice: { event: 'rule.matched', title: '规则推送 4', body: 'body 4' } },
+        payload: { userId: env.users.alice.id, channelId: 999999, notice: { event: 'rule.matched', title: '规则推送 4', body: 'body 4' } },
         status: 'done',
         attempts: 1,
         finishedAt,

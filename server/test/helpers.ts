@@ -91,9 +91,10 @@ export async function setup(extraEnv: Record<string, string> = {}) {
 
   // ---- 种子数据：两个用户、两个邮箱、各一封邮件、几份不同来源的草稿 ----
   const pw = await hashPassword(PASSWORD);
-  const [alice] = await db.insert(schema.users).values({ username: 'alice', passwordHash: pw }).returning();
+  const [alice] = await db.insert(schema.users).values({ username: 'alice', passwordHash: pw, role: 'admin' }).returning();
   const [bob] = await db.insert(schema.users).values({ username: 'bob', passwordHash: pw }).returning();
   const mkAccount = (name: string, email: string) => ({
+    userId: alice!.id,
     name,
     email,
     imapHost: '127.0.0.1',
@@ -162,7 +163,7 @@ export async function setup(extraEnv: Record<string, string> = {}) {
     apiKey: { value: apiKeyValue, row: apiKey! },
     drafts: { web: webDraft!, key: keyDraft! },
     async close() {
-      await new Promise<void>((r) => server.close(() => r()));
+      await new Promise<void>((r) => { server.close(() => r()); if ('closeAllConnections' in server) server.closeAllConnections(); });
       await pool.end();
     },
   };

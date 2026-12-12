@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { and, eq } from 'drizzle-orm';
-import { after, before, beforeEach, describe, test } from 'node:test';
-import { setup, type Env } from './helpers.js';
+import { after, before, beforeEach, describe, test } from './tenant-test.js';
+import { Browser, PASSWORD, setup, obtainTokens, type Env } from './helpers.js';
 
 let env: Env;
 let jobsMod: typeof import('../src/services/jobs.js');
@@ -18,11 +18,14 @@ const folderIds: Record<'work' | 'home', number> = { work: 0, home: 0 };
 
 // ---- 假 AI：每次分类调用返回不同的摘要，便于分辨是复用的还是重新调用的 ----
 const ai = { calls: 0, priority: 'high', needsReply: true };
+let beforeResponse: (() => Promise<void>) | undefined;
+let selectedLabels: string[] = [];
 function startFakeAi() {
   aiServer = http.createServer((req, res) => {
     req.resume();
-    req.on('end', () => {
+    req.on('end', async () => {
       ai.calls++;
+      await beforeResponse?.();
       const out = {
         category: 'work',
         priority: ai.priority,
@@ -33,7 +36,7 @@ function startFakeAi() {
         due_date: null,
         tracking_numbers: [],
         action_items: [`待办 #${ai.calls}`],
-        labels: [],
+        labels: selectedLabels,
       };
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }], usage: { prompt_tokens: 10, completion_tokens: 10 } }));
@@ -128,7 +131,7 @@ before(async () => {
   const { encryptChannelConfig } = await import('../src/services/notify.js');
   const [ch] = await env.db
     .insert(env.schema.channels)
-    .values({
+    .values({ userId: env.users.alice.id,
       name: 'test',
       type: 'dingtalk',
       configEnc: encryptChannelConfig({ webhook: 'http://127.0.0.1:9/robot' }),
@@ -254,7 +257,7 @@ describe('日报周报跨邮箱去重', () => {
 });
 
 describe('全部邮箱视图合并副本', () => {
-  const ALL = { accountIds: null };
+  const ALL = { system: true as const };
 
   test('同一封邮件在全部邮箱视图里合成一条，单个邮箱里各显示各的', async () => {
     const mail = await import('../src/services/mail.js');
@@ -335,4 +338,102 @@ describe('全部邮箱视图合并副本', () => {
       [workThread],
     );
   });
+});
+
+test('模型返回前过户，丢弃分析结果、旧标签和规则动作', async () => {
+  const { db, schema: s, accounts: { work }, users: { alice, bob } } = env;
+  const m = await addCopy('work', { messageId: '<moved@example.test>' });
+  const [label] = await db.insert(s.labels).values({ userId: alice.id, i18n: { en: { name: 'Private', description: 'Private' } }, color: 'blue', source: 'manual' }).returning();
+  const [rule] = await db.insert(s.rules).values({ userId: alice.id, name: 'private', conditions: [{ field: 'subject', op: 'contains', value: m.subject }], actions: [{ type: 'notify', channelId }] }).returning();
+  const notices = (await notifyJobs()).length;
+  selectedLabels = [`L${label!.id}`];
+  beforeResponse = async () => {
+    await db.update(s.accounts).set({ userId: bob.id }).where(eq(s.accounts.id, work.id));
+  };
+  try {
+    assert.ok((await processMessage(m.id)).skipped);
+    assert.equal(ai.calls, 1);
+    assert.equal(await insightOf(m.id), undefined);
+    assert.equal(await db.$count(s.messageLabels, eq(s.messageLabels.messageId, m.id)), 0);
+    assert.equal((await db.query.rules.findFirst({ where: eq(s.rules.id, rule!.id) }))?.matchCount, 0);
+    assert.equal((await notifyJobs()).length, notices);
+    const labels = await import('../src/services/labels.js');
+    await assert.rejects(labels.setMessageLabels({ accountIds: [work.id] }, m.id, { add: [label!.id] }), { status: 404 });
+    await db.insert(s.messageLabels).values({ messageId: m.id, labelId: label!.id, source: 'ai' });
+    assert.equal((await labels.labelsForMessages([m.id])).size, 0);
+    assert.deepEqual(await labels.messageLabelIds(m.id), []);
+  } finally {
+    beforeResponse = undefined;
+    selectedLabels = [];
+    await db.update(s.accounts).set({ userId: alice.id }).where(eq(s.accounts.id, work.id));
+    await db.delete(s.rules).where(eq(s.rules.id, rule!.id));
+    await db.delete(s.labels).where(eq(s.labels.id, label!.id));
+  }
+});
+
+test('受限密钥重新分析只同步原始与当前范围的交集，模型返回前吊销则不写入', async () => {
+  const { db, schema: s, apiKey, accounts: { work, home } } = env;
+  const a = await addCopy('work', { messageId: '<scoped@example.test>' });
+  const b = await addCopy('home', { messageId: a.messageId! });
+  await processMessage(b.id, { analyzeOnly: true });
+  const original = await insightOf(b.id);
+  assert.ok(original);
+  const key = eq(s.apiKeys.id, apiKey.row.id);
+  const { sha256 } = await import('../src/lib/crypto.js');
+  for (const { initial, revoke, rotate } of [
+    { initial: [work.id], revoke: false },
+    { initial: [work.id, home.id], revoke: false },
+    { initial: [work.id], revoke: true },
+    { initial: [work.id], rotate: true },
+  ]) {
+    await db.update(s.apiKeys).set({ scopes: ['read', 'organize'], accountIds: initial, revokedAt: null }).where(key);
+    const previous = await insightOf(a.id);
+    const before = ai.calls;
+    beforeResponse = async () => {
+      if (rotate) {
+        await db.update(s.apiKeys).set({ keyHash: sha256('rotated') }).where(key);
+        return;
+      }
+      await db.update(s.apiKeys).set(revoke ? { revokedAt: new Date() } : { accountIds: initial.length === 1 ? null : [work.id] }).where(key);
+    };
+    try {
+      const response = await fetch(env.base + `/api/v1/messages/${a.id}/reanalyze`, {
+        method: 'POST', headers: { authorization: `Bearer ${apiKey.value}` },
+      });
+      assert.equal(response.status, 202);
+      const job = await waitFor(async () => {
+        const rows = await db.select().from(s.jobs).where(eq(s.jobs.type, 'process_message')).orderBy(s.jobs.id);
+        const latest = rows.at(-1);
+        return latest?.status === 'done' && latest;
+      }, '受限分析任务完成');
+      assert.deepEqual(job.payload.grant, { userId: env.users.alice.id, accountIds: initial, apiKeyId: apiKey.row.id, apiKeyVersion: sha256(apiKey.row.keyHash) });
+      assert.equal(ai.calls, before + 1);
+      assert.deepEqual(await insightOf(b.id), original);
+      if (revoke || rotate) assert.deepEqual(await insightOf(a.id), previous);
+      else assert.notEqual((await insightOf(a.id))?.summary, previous?.summary);
+    } finally { beforeResponse = undefined; }
+  }
+});
+
+test('OAuth 授权在任务入队后收窄或吊销，执行时不恢复原范围', async () => {
+  const { mailboxGrant } = await import('../src/services/mailbox-access.js');
+  const { resolveOAuthToken } = await import('../src/oauth/resource.js');
+  const { access_token } = await obtainTokens(env, { scope: 'mail:read mail:organize' });
+  const grant = mailboxGrant((await resolveOAuthToken(access_token!))!);
+  const { db, schema: s } = env;
+  const row = eq(s.mcpAuthorizations.id, grant.authorizationId!);
+  const m = await addCopy('home', { messageId: '<denied@example.test>' });
+  await db.update(s.mcpAuthorizations).set({ accountIds: [env.accounts.work.id] }).where(row);
+  assert.ok((await processMessage(m.id, { grant, analyzeOnly: true, reanalyze: true })).skipped);
+  await db.update(s.mcpAuthorizations).set({ accountIds: null, revokedAt: new Date() }).where(row);
+  assert.ok((await processMessage(m.id, { grant, analyzeOnly: true, reanalyze: true })).skipped);
+  assert.equal(ai.calls, 0);
+  assert.equal(await insightOf(m.id), undefined);
+});
+
+test('个人分析页仅返回渠道、服务商和接口主机名，不暴露接口路径或密钥', async () => {
+  const browser = new Browser(env.base);
+  await browser.request('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'bob', password: PASSWORD }) });
+  const { ai } = await (await browser.request('/api/admin/ai/analysis')).json();
+  assert.deepEqual(ai, { enabled: true, hasApiKey: true, model: 'fake', channelName: 'fake', provider: 'openai', hostname: (aiServer.address() as AddressInfo).address });
 });

@@ -173,7 +173,7 @@ export function consentPage(opts: {
   client: ClientInfo;
   username: string;
   scopes: OAuthScope[];
-  mailboxes: { id: number; name: string; email: string }[];
+  mailboxes: { id: number; name: string; email: string; shared?: boolean }[];
   error?: string;
   /** 提交出错重新显示时，保留用户刚才的选择 */
   keep?: { scopes: string[]; mailboxes: 'all' | 'selected'; accounts: number[] };
@@ -197,10 +197,10 @@ export function consentPage(opts: {
         !name || name === m.email
           ? `<span class="mb-name">${esc(m.email)}</span>`
           : `<span class="mb-name">${esc(name)}</span><span class="mb-email">${esc(m.email)}</span>`;
-      return `<label class="mb" title="${esc(m.email)}"><input type="checkbox" name="account" value="${m.id}"${picked.has(m.id) ? ' checked' : ''}><span class="mb-text">${text}</span></label>`;
+      return `<label class="mb" title="${esc(m.email)}"><input type="checkbox" name="account" value="${m.id}"${picked.has(m.id) ? ' checked' : ''}><span class="mb-text">${m.shared ? L('共享 · ', 'Shared · ') : ''}${text}</span></label>`;
     })
     .join('');
-  const count = opts.mailboxes.length;
+  const count = opts.mailboxes.filter(m => !m.shared).length;
   const selected = opts.keep?.mailboxes === 'selected';
   return layout(
     L('授权确认', 'Authorize access'),
@@ -221,14 +221,14 @@ ${opts.error ? `<p class="error">${esc(opts.error)}</p>` : ''}
 <div class="section mb-section">
 <div class="section-title"><span>${L('可访问的邮箱', 'Mailbox access')}</span>
 <span class="seg">
-<label><input type="radio" name="mailboxes" value="all"${selected ? '' : ' checked'}>${L('全部邮箱', 'All mailboxes')}</label>
+<label><input type="radio" name="mailboxes" value="all"${selected ? '' : ' checked'}>${L('本人全部邮箱', 'All owned mailboxes')}</label>
 <label><input type="radio" name="mailboxes" value="selected"${selected ? ' checked' : ''}>${L('指定邮箱', 'Selected mailboxes')}</label>
 </span></div>
-<div class="scope-note">${count ? L(`可以访问全部 ${count} 个邮箱，以后新添加的邮箱也包括在内。`, `Can access all ${count} mailboxes, including ones added later.`) : L('还没有添加邮箱。授权后新添加的邮箱也包括在内。', 'No mailboxes yet. Mailboxes added after authorizing are included.')}</div>
+<div class="scope-note">${count ? L(`可以访问本人全部 ${count} 个邮箱，包括以后新增的。共享邮箱需单独勾选。`, `Includes all ${count} owned mailboxes and future additions. Select shared mailboxes explicitly.`) : L('目前没有自有邮箱。以后新增的自有邮箱会自动包括在内。共享邮箱请在「指定邮箱」中勾选。', 'You own no mailboxes yet. Future owned mailboxes will be included. Choose Selected mailboxes to grant access to shared mailboxes.')}</div>
 <div class="picker">${
-      count
+      opts.mailboxes.length
         ? `<div class="mb-grid">${boxes}</div>
-<div class="mb-foot"><span>${L(`已选 <span class="sel-count"></span> / ${count} 个，以后新添加的邮箱不会自动包含`, `<span class="sel-count"></span> / ${count} selected. Mailboxes added later are not included automatically`)}</span><span class="need-pick">${L('请至少勾选一个邮箱', 'Select at least one mailbox')}</span></div>`
+<div class="mb-foot"><span>${L(`已选 <span class="sel-count"></span> / ${opts.mailboxes.length} 个，以后新添加的邮箱不会自动包含`, `<span class="sel-count"></span> / ${opts.mailboxes.length} selected. Mailboxes added later are not included automatically`)}</span><span class="need-pick">${L('请至少勾选一个邮箱', 'Select at least one mailbox')}</span></div>`
         : `<div class="scope-note">${L('还没有添加邮箱。', 'No mailboxes yet.')}</div>`
     }</div>
 </div>

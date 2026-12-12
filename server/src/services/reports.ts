@@ -1,7 +1,9 @@
+import { ActionError } from './actions.js';
+import { currentUserId, accountScopeSql, getUserSetting, saveUserSetting, withUser } from './tenancy.js';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { reports, settings, type Report, type ReportData, type ReportItem } from '../db/schema.js';
+import { reports, users, type Report, type ReportData, type ReportItem } from '../db/schema.js';
 import { categoryLabel, generateText, getAiConfig } from './ai.js';
 import { isIgnoredSql } from './contacts.js';
 import { currentLocale, intlLocale, L, t } from '../i18n/index.js';
@@ -29,17 +31,14 @@ const DEFAULT_SETTINGS: ReportSettings = {
 };
 
 export async function getReportSettings(): Promise<ReportSettings> {
-  const row = await db.query.settings.findFirst({ where: eq(settings.key, 'reports') });
-  const parsed = reportSettingsSchema.safeParse({ ...DEFAULT_SETTINGS, ...((row?.value as object) ?? {}) });
+  const value = await getUserSetting('reports');
+  const parsed = reportSettingsSchema.safeParse({ ...DEFAULT_SETTINGS, ...((value as object) ?? {}) });
   return parsed.success ? parsed.data : DEFAULT_SETTINGS;
 }
 
 export async function saveReportSettings(input: unknown) {
   const value = reportSettingsSchema.parse(input);
-  await db
-    .insert(settings)
-    .values({ key: 'reports', value })
-    .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } });
+  await saveUserSetting('reports', value);
   return value;
 }
 
@@ -98,14 +97,14 @@ export function receivedCte(start: Date, until: Date, opts: { skipIgnored?: bool
   const sameMail = sql`coalesce(m.message_id, m.id::text), lower(coalesce(m.from_address, '')), m.subject`;
   const key = opts.acrossAccounts ? sameMail : sql`m.account_id, ${sameMail}`;
   return sql`
-    own AS (SELECT lower(email) AS e FROM accounts),
+    own AS (SELECT lower(email) AS e FROM accounts WHERE ${accountScopeSql(sql`id`)}),
     recv AS (
       SELECT DISTINCT ON (${key})
              m.id, m.account_id, m.thread_id, m.subject, m.from_name, m.from_address, m.date,
              bool_or(m.answered) OVER (PARTITION BY ${key}) AS answered,
              (f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX') AS in_inbox
       FROM messages m JOIN folders f ON f.id = m.folder_id
-      WHERE m.date >= ${start.toISOString()}::timestamptz AND m.date < ${until.toISOString()}::timestamptz
+      WHERE ${accountScopeSql(sql`m.account_id`)} AND m.date >= ${start.toISOString()}::timestamptz AND m.date < ${until.toISOString()}::timestamptz
         AND coalesce(f.special_use, '') NOT IN ('\\Sent', '\\Drafts', '\\Junk')
         AND lower(coalesce(m.from_address, '')) NOT IN (SELECT e FROM own)
         ${opts.skipIgnored ? sql`AND NOT ${isIgnoredSql(sql`m.from_address`)}` : sql``}
@@ -116,11 +115,11 @@ export function receivedCte(start: Date, until: Date, opts: { skipIgnored?: bool
 
 export function sentCte(start: Date, until: Date) {
   return sql`
-    own_s AS (SELECT lower(email) AS e FROM accounts),
+    own_s AS (SELECT lower(email) AS e FROM accounts WHERE ${accountScopeSql(sql`id`)}),
     sent AS (
       SELECT DISTINCT ON (m.account_id, coalesce(m.message_id, m.id::text)) m.id, m.account_id, m.date
       FROM messages m JOIN folders f ON f.id = m.folder_id
-      WHERE m.date >= ${start.toISOString()}::timestamptz AND m.date < ${until.toISOString()}::timestamptz
+      WHERE ${accountScopeSql(sql`m.account_id`)} AND m.date >= ${start.toISOString()}::timestamptz AND m.date < ${until.toISOString()}::timestamptz
         AND (f.special_use = '\\Sent' OR lower(coalesce(m.from_address, '')) IN (SELECT e FROM own_s))
         AND coalesce(f.special_use, '') NOT IN ('\\Drafts', '\\Trash')
       ORDER BY m.account_id, coalesce(m.message_id, m.id::text), m.id
@@ -170,6 +169,7 @@ export async function collectReportData(start: Date, until: Date, prevStart: Dat
     WITH ${recvPerAccount}
     SELECT a.id, a.name, a.email, count(recv.id) AS received
     FROM accounts a LEFT JOIN recv ON recv.account_id = a.id
+    WHERE ${accountScopeSql(sql`a.id`)}
     GROUP BY a.id ORDER BY count(recv.id) DESC, a.id`);
 
   const byCategoryRows = await rows<{ category: string | null; n: string }>(sql`
@@ -211,13 +211,13 @@ export async function collectReportData(start: Date, until: Date, prevStart: Dat
     ORDER BY (i.extracted->>'dueDate') NULLS LAST, recv.date DESC LIMIT 8`);
 
   const [unread] = await rows<{ n: string }>(sql`
-    SELECT coalesce(sum(unread_count), 0) AS n FROM folders WHERE special_use = '\\Inbox' OR upper(path) = 'INBOX'`);
+    SELECT coalesce(sum(unread_count), 0) AS n FROM folders WHERE ${accountScopeSql(sql`account_id`)} AND (special_use = '\\Inbox' OR upper(path) = 'INBOX')`);
 
   const [drafts] = await rows<{ sent: string; failed: string; pending: string }>(sql`
     SELECT count(*) FILTER (WHERE status = 'sent' AND sent_at >= ${start.toISOString()}::timestamptz AND sent_at < ${until.toISOString()}::timestamptz) AS sent,
            count(*) FILTER (WHERE status = 'failed' AND updated_at >= ${start.toISOString()}::timestamptz AND updated_at < ${until.toISOString()}::timestamptz) AS failed,
            count(*) FILTER (WHERE status = 'pending') AS pending
-    FROM drafts`);
+    FROM drafts WHERE ${accountScopeSql(sql`account_id`)}`);
 
   const sentMap = new Map(sentByAccount.map((r) => [r.account_id, Number(r.n)]));
   const recvDay = new Map(byDayRecv.map((r) => [r.d, Number(r.n)]));
@@ -319,7 +319,7 @@ export async function generateReport(kind: ReportKind, anchor?: Date, opts: { no
   const now = new Date();
   const { start, end } = periodOf(kind, anchor ?? new Date(now.getTime() - (kind === 'daily' ? DAY : 7 * DAY)));
   if (start > now) throw new Error(L('这个周期还没开始', 'This period has not started yet'));
-  const key = `${kind}:${start.toISOString()}`;
+  const key = `${currentUserId()}:${kind}:${start.toISOString()}`;
   if (inflight.has(key)) throw new Error(L('报告正在生成，请稍候', 'This report is already being generated; please wait'));
   inflight.add(key);
   try {
@@ -332,12 +332,12 @@ export async function generateReport(kind: ReportKind, anchor?: Date, opts: { no
         ? L('（截至 {t}）', ' (as of {t})').replace('{t}', `${String(until.getHours()).padStart(2, '0')}:${String(until.getMinutes()).padStart(2, '0')}`)
         : '');
     const { summary, summaryError } = await writeSummary(kind, title, data);
-    const existed = await db.query.reports.findFirst({ where: and(eq(reports.kind, kind), eq(reports.periodStart, start)), columns: { id: true } });
+    const existed = await db.query.reports.findFirst({ where: and(eq(reports.userId, currentUserId()), eq(reports.kind, kind), eq(reports.periodStart, start)), columns: { id: true } });
     const [row] = await db
       .insert(reports)
-      .values({ kind, periodStart: start, periodEnd: end, title, data, summary, summaryError })
+      .values({ userId: currentUserId(), kind, periodStart: start, periodEnd: end, title, data, summary, summaryError })
       .onConflictDoUpdate({
-        target: [reports.kind, reports.periodStart],
+        target: [reports.userId, reports.kind, reports.periodStart],
         set: { title, data, summary, summaryError, createdAt: new Date() },
       })
       .returning();
@@ -367,21 +367,22 @@ export async function listReports(kind?: ReportKind, limit = 60) {
       received: sql<number>`(${reports.data}->>'received')::int`,
     })
     .from(reports)
-    .where(kind ? eq(reports.kind, kind) : undefined)
+    .where(and(eq(reports.userId, currentUserId()), kind ? eq(reports.kind, kind) : undefined))
     .orderBy(desc(reports.periodStart), desc(reports.id))
     .limit(Math.min(limit, 200));
 }
 
 export async function getReport(id: number) {
-  return db.query.reports.findFirst({ where: eq(reports.id, id) });
+  return db.query.reports.findFirst({ where: and(eq(reports.userId, currentUserId()), eq(reports.id, id)) });
 }
 
 export async function latestReport(kind: ReportKind) {
-  return db.query.reports.findFirst({ where: eq(reports.kind, kind), orderBy: desc(reports.periodStart) });
+  return db.query.reports.findFirst({ where: and(eq(reports.userId, currentUserId()), eq(reports.kind, kind)), orderBy: desc(reports.periodStart) });
 }
 
 export async function deleteReport(id: number) {
-  await db.delete(reports).where(eq(reports.id, id));
+  const deleted = await db.delete(reports).where(and(eq(reports.userId, currentUserId()), eq(reports.id, id))).returning({ id: reports.id });
+  if (!deleted.length) throw new ActionError('not found', 404);
 }
 
 // ---- 定时 ----
@@ -389,9 +390,14 @@ export async function deleteReport(id: number) {
 let timer: NodeJS.Timeout | null = null;
 
 /** 每分钟检查一次：到了设定的时刻、上一个周期还没有报告，就生成并推送。停机期间错过的只补最近一期 */
-async function checkSchedule() {
+export async function checkSchedule() {
+  const members = await db.select({ id: users.id }).from(users).where(sql`${users.disabledAt} IS NULL`);
+  for (const user of members) await withUser(user.id, checkUserSchedule);
+}
+
+async function checkUserSchedule() {
   const s = await getReportSettings();
-  const hasAccounts = await db.execute(sql`SELECT 1 FROM accounts LIMIT 1`);
+  const hasAccounts = await db.execute(sql`SELECT 1 FROM accounts WHERE ${accountScopeSql(sql`id`)} LIMIT 1`);
   if (!hasAccounts.rows.length) return;
   const now = new Date();
   const due: Array<{ kind: ReportKind; anchor: Date }> = [];
@@ -402,7 +408,7 @@ async function checkSchedule() {
     due.push({ kind: 'weekly', anchor: addDays(weekStart, -7) });
   for (const { kind, anchor } of due) {
     const exists = await db.query.reports.findFirst({
-      where: and(eq(reports.kind, kind), eq(reports.periodStart, periodOf(kind, anchor).start)),
+      where: and(eq(reports.userId, currentUserId()), eq(reports.kind, kind), eq(reports.periodStart, periodOf(kind, anchor).start)),
       columns: { id: true },
     });
     if (exists) continue;

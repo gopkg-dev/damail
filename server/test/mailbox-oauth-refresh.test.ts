@@ -7,7 +7,7 @@
  * - 重新授权后清掉 tokenCache，不会继续返回旧令牌
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { eq } from 'drizzle-orm';
 import { setup, type Env } from './helpers.js';
 
@@ -53,7 +53,7 @@ async function createOAuthAccount(opts: { provider: 'outlook' | 'gmail'; email: 
   );
   const [row] = await env.db
     .insert(env.schema.accounts)
-    .values({
+    .values({ userId: env.users.alice.id,
       name: opts.email,
       email: opts.email,
       provider: opts.provider,
@@ -340,6 +340,18 @@ describe('Worker 停止重试与重新授权恢复', () => {
         assert.match(row?.lastError ?? '', /Google授权已失效，请在邮箱管理里重新授权/);
       },
     );
+  });
+
+  test('交换授权码期间过户，拒绝写入新凭据', async () => {
+    const acc = await createOAuthAccount({ provider: 'outlook', email: 'transfer@example.test' });
+    const url = new URL(await oauthMod.oauthAuthorizeUrl('microsoft', env.users.alice.id, acc.id));
+    await withMockFetch(async () => {
+      await env.db.update(env.schema.accounts).set({ userId: env.users.bob.id }).where(eq(env.schema.accounts.id, acc.id));
+      return jsonResponse({ access_token: 'new', refresh_token: 'new', expires_in: 3600, id_token: fakeIdToken(acc.email) });
+    }, async () => {
+      await assert.rejects(oauthMod.completeOAuth('microsoft', env.users.alice.id, url.searchParams.get('state')!, 'code'), { status: 404 });
+    });
+    assert.equal((await env.db.query.accounts.findFirst({ where: eq(env.schema.accounts.id, acc.id) }))?.secretEnc, acc.secretEnc);
   });
 
   test('重新授权后清掉 tokenCache，accountCredentials 立即返回新令牌', async () => {

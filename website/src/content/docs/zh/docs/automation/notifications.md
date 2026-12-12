@@ -72,6 +72,7 @@ description: Bark、企业微信、钉钉、飞书、Telegram 和自定义 Webho
 | 发信 | `draft.failed` | 邮件发送失败 |
 | 发信 | `followup.due` | [跟进提醒](/zh/docs/automation/follow-ups/)到期，发出的邮件还没有回复 |
 | 系统 | `account.error` | 邮箱连接从正常变为异常 |
+| 系统 | `account.transfer` | 邮箱过户后，向已订阅且仍启用的转出和接收成员发送通知 |
 | 日报周报 | `report.daily` | 每日邮件日报生成 |
 | 日报周报 | `report.weekly` | 每周邮件周报生成 |
 

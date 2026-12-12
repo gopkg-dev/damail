@@ -5,6 +5,7 @@ import { Alert, App, Avatar, Badge, Button, DatePicker, Descriptions, Flex, Inpu
 import dayjs, { type Dayjs } from 'dayjs';
 import { Fragment, useState, type ReactNode } from 'react';
 import { api } from '../../api';
+import { OutboundAudit } from '../../components/OutboundAudit';
 import { SettingsPage } from '../../components/SettingsPage';
 import { TableFill } from '../../components/TableFill';
 import { DEFAULT_PAGE_SIZE, Paging } from '../../components/Paging';
@@ -226,7 +227,7 @@ function RetentionSelect() {
 }
 
 /** 审计日志：开放接口（API Key、OAuth、MCP）的每次调用，以及网页后台的写操作 */
-export function AuditLogsPage() {
+export function AuditLogsPage({ isAdmin }: { isAdmin: boolean }) {
   const [filter, setFilter] = useState<Filter>({});
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -272,7 +273,7 @@ export function AuditLogsPage() {
   ].filter((g) => g.options.length);
 
   return (
-    <SettingsPage fill title={t.audit.title} description={t.audit.desc} extra={<RetentionSelect />}>
+    <SettingsPage fill title={t.audit.title} description={t.audit.desc} extra={isAdmin && <Flex gap={8} wrap><OutboundAudit /><RetentionSelect /></Flex>}>
       <Flex gap={8} wrap align="center" style={{ marginBottom: 12 }}>
         <Select
           allowClear

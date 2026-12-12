@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
-import { requireSession, type AppEnv } from '../auth/index.js';
+import { onSessionRevoked, requireSession, revalidateEventScope, type AppEnv } from '../auth/index.js';
 import type { AssistantMessage, AssistantStep } from '../db/schema.js';
 import { L } from '../i18n/index.js';
 import { EFFORTS, getAiSettings } from '../services/ai.js';
@@ -99,66 +99,72 @@ export const assistantRoutes = new Hono<AppEnv>()
 
     return streamSSE(c, async (stream) => {
       const ac = new AbortController();
-      stream.onAbort(() => ac.abort());
-      const write = (e: StreamEvent) => {
-        if (!ac.signal.aborted) void stream.writeSSE({ data: JSON.stringify(e) });
-      };
-      write({ type: 'conversation', id: conv.id, title: conv.title });
-
-      // 新会话边回答边起标题，失败就保留第一句话做标题
-      const titling = isNew
-        ? generateTitle(content)
-            .then(async (title) => {
-              if (!title) return;
-              await renameConversation(userId, conv.id, title);
-              write({ type: 'title', id: conv.id, title });
-            })
-            .catch((err) => console.warn('[assistant] 生成标题失败', (err as Error).message))
-        : Promise.resolve();
-
-      // 服务端自己拼出完整回答，结束时存库
-      const reply: AssistantMessage = { role: 'assistant', content: '' };
-      const steps: Array<Omit<AssistantStep, 'status'> & { status: AssistantStep['status'] | 'running' }> = [];
-      let thinkStart: number | null = null;
-      const emit = (e: AssistantEvent) => {
-        // 思考用时：连续的思考增量算一段，下一个非思考事件到来时结束
-        const now = Date.now();
-        if (e.type === 'thinking') {
-          reply.thinking = (reply.thinking ?? '') + e.delta;
-          thinkStart ??= now;
-        } else if (thinkStart !== null) {
-          reply.thinkingMs = (reply.thinkingMs ?? 0) + (now - thinkStart);
-          thinkStart = null;
-        }
-        if (e.type === 'model') Object.assign(reply, { model: e.model, channelName: e.channelName });
-        else if (e.type === 'usage') {
-          const { type: _t, ...usage } = e;
-          reply.usage = usage;
-        } else if (e.type === 'text') reply.content += e.delta;
-        else if (e.type === 'tool') steps.push({ id: e.id, label: e.label, status: 'running' });
-        else if (e.type === 'tool_done') {
-          const s = steps.find((x) => x.id === e.id);
-          if (s) Object.assign(s, { status: e.ok ? 'ok' : 'error', summary: e.summary, draftId: e.draftId });
-        }
-        write(e);
-      };
-
-      const history = messages.filter((m) => m.content.trim() && !m.error).map((m) => ({ role: m.role, content: withContext(m) }));
+      const unwatch = onSessionRevoked(c, () => { ac.abort(); stream.abort(); });
+      stream.onAbort(() => { ac.abort(); unwatch(); });
       try {
-        await runAssistant(auth, history, emit, ac.signal, { channelId, model, effort }, { conversationId: conv.id });
-      } catch (err) {
-        if (!ac.signal.aborted) {
-          reply.error = (err as Error).message;
-          write({ type: 'error', message: reply.error });
+        if (!(await revalidateEventScope(c)) || ac.signal.aborted) return;
+        const write = (e: StreamEvent) => {
+          if (!ac.signal.aborted) void stream.writeSSE({ data: JSON.stringify(e) });
+        };
+        write({ type: 'conversation', id: conv.id, title: conv.title });
+
+        // 新会话边回答边起标题，失败就保留第一句话做标题
+        const titling = isNew
+          ? generateTitle(content)
+              .then(async (title) => {
+                if (!title) return;
+                await renameConversation(userId, conv.id, title);
+                write({ type: 'title', id: conv.id, title });
+              })
+              .catch((err) => console.warn('[assistant] 生成标题失败', (err as Error).message))
+          : Promise.resolve();
+
+        // 服务端自己拼出完整回答，结束时存库
+        const reply: AssistantMessage = { role: 'assistant', content: '' };
+        const steps: Array<Omit<AssistantStep, 'status'> & { status: AssistantStep['status'] | 'running' }> = [];
+        let thinkStart: number | null = null;
+        const emit = (e: AssistantEvent) => {
+          // 思考用时：连续的思考增量算一段，下一个非思考事件到来时结束
+          const now = Date.now();
+          if (e.type === 'thinking') {
+            reply.thinking = (reply.thinking ?? '') + e.delta;
+            thinkStart ??= now;
+          } else if (thinkStart !== null) {
+            reply.thinkingMs = (reply.thinkingMs ?? 0) + (now - thinkStart);
+            thinkStart = null;
+          }
+          if (e.type === 'model') Object.assign(reply, { model: e.model, channelName: e.channelName });
+          else if (e.type === 'usage') {
+            const { type: _t, ...usage } = e;
+            reply.usage = usage;
+          } else if (e.type === 'text') reply.content += e.delta;
+          else if (e.type === 'tool') steps.push({ id: e.id, label: e.label, status: 'running' });
+          else if (e.type === 'tool_done') {
+            const s = steps.find((x) => x.id === e.id);
+            if (s) Object.assign(s, { status: e.ok ? 'ok' : 'error', summary: e.summary, draftId: e.draftId });
+          }
+          write(e);
+        };
+
+        const history = messages.filter((m) => m.content.trim() && !m.error).map((m) => ({ role: m.role, content: withContext(m) }));
+        try {
+          await runAssistant(auth, history, emit, ac.signal, { channelId, model, effort }, { conversationId: conv.id });
+        } catch (err) {
+          if (!ac.signal.aborted) {
+            reply.error = (err as Error).message;
+            write({ type: 'error', message: reply.error });
+          }
         }
+        if (ac.signal.aborted && !reply.content.trim() && !steps.length) reply.error = '已停止';
+        if (thinkStart !== null) reply.thinkingMs = (reply.thinkingMs ?? 0) + (Date.now() - thinkStart);
+        reply.thinking = reply.thinking?.trim() || undefined;
+        reply.content = reply.content.trim();
+        if (steps.length) reply.steps = steps.map((s) => (s.status === 'running' ? { ...s, status: 'error', summary: '已停止' } : (s as AssistantStep)));
+        await saveMessages(userId, conv.id, [...messages, reply]);
+        await titling;
+        write({ type: 'done' });
+      } finally {
+        unwatch();
       }
-      if (ac.signal.aborted && !reply.content.trim() && !steps.length) reply.error = '已停止';
-      if (thinkStart !== null) reply.thinkingMs = (reply.thinkingMs ?? 0) + (Date.now() - thinkStart);
-      reply.thinking = reply.thinking?.trim() || undefined;
-      reply.content = reply.content.trim();
-      if (steps.length) reply.steps = steps.map((s) => (s.status === 'running' ? { ...s, status: 'error', summary: '已停止' } : (s as AssistantStep)));
-      await saveMessages(userId, conv.id, [...messages, reply]);
-      await titling;
-      write({ type: 'done' });
     });
   });

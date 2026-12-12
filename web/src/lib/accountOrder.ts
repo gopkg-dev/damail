@@ -1,6 +1,7 @@
-/** 调整显示顺序不应更换默认发件人，仍使用最早添加的邮箱。 */
-export function defaultSenderId(accounts?: { id: number }[]) {
-  return accounts?.length ? Math.min(...accounts.map((a) => a.id)) : undefined;
+/** 优先使用过户前保留的默认发件人，旧服务端按最早添加的邮箱回退。 */
+export function defaultSenderId(accounts?: { id: number; defaultSender?: boolean }[]) {
+  if (!accounts?.length) return undefined;
+  return accounts.find((a) => a.defaultSender)?.id ?? Math.min(...accounts.map((a) => a.id));
 }
 
 export function moveAccount<T>(list: T[], from: number, to: number): T[] {

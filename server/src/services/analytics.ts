@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { categoryLabel } from './ai.js';
 import { TZ, addDays, receivedCte, rows, sentCte, startOfDay, startOfWeek } from './reports.js';
+import { accountScopeSql } from './tenancy.js';
 
 /**
  * 分析看板：最近 N 天的收发趋势、时段分布、分类、发件人和积压情况。
@@ -68,7 +69,7 @@ export async function getAnalytics(days: AnalyticsRange) {
     SELECT a.id, a.name, a.email,
            (SELECT count(*) FROM recv WHERE recv.account_id = a.id) AS received,
            (SELECT count(*) FROM sent WHERE sent.account_id = a.id) AS sent
-    FROM accounts a ORDER BY 4 DESC, a.id`);
+    FROM accounts a WHERE ${accountScopeSql(sql`a.id`)} ORDER BY 4 DESC, a.id`);
 
   // 收件箱未读积压按邮件年龄分段（不受时间范围影响）
   const [backlog] = await rows<{ d1: string; d7: string; d30: string; older: string }>(sql`
@@ -77,7 +78,7 @@ export async function getAnalytics(days: AnalyticsRange) {
            count(*) FILTER (WHERE m.date < now() - interval '7 days' AND m.date >= now() - interval '30 days') AS d30,
            count(*) FILTER (WHERE m.date < now() - interval '30 days') AS older
     FROM messages m JOIN folders f ON f.id = m.folder_id
-    WHERE NOT m.seen AND (f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX')`);
+    WHERE ${accountScopeSql(sql`m.account_id`)} AND NOT m.seen AND (f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX')`);
 
   const recvMap = new Map(recvSeries.map((r) => [r.d, Number(r.n)]));
   const sentMap = new Map(sentSeries.map((r) => [r.d, Number(r.n)]));

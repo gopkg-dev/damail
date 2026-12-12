@@ -43,7 +43,8 @@ import {
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { api, uploadDraftAttachment, type Account, type AccountSummary, type Address, type ComposeMode, type Draft } from '../api';
+import { useOutboundPolicy } from './OutboundAudit';
+import { api, getAuthStatus, uploadDraftAttachment, type Account, type AccountSummary, type Address, type ComposeMode, type Draft } from '../api';
 import { t } from '../i18n';
 import { useAccounts } from '../hooks/data';
 import { FileIcon } from '../lib/fileIcon';
@@ -306,7 +307,7 @@ function ComposeDrawer({
   const narrow = !Grid.useBreakpoint().md;
   const [form] = Form.useForm<Values>();
   const [open, setOpen] = useState(true);
-  const [busy, setBusy] = useState<'send' | 'reject' | 'delete' | null>(null);
+  const [busy, setBusy] = useState<'submit' | 'review' | 'send' | 'reject' | 'delete' | null>(null);
   const [uploading, setUploading] = useState(0);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [showCc, setShowCc] = useState(false);
@@ -328,7 +329,7 @@ function ComposeDrawer({
     staleTime: Infinity,
     gcTime: 0,
   });
-  const draft = query.data;
+  const draft = query.isError ? undefined : query.data;
 
   // 自动保存：停止输入 1 秒后保存，请求串行执行
   const dirty = useRef(false);
@@ -365,7 +366,13 @@ function ComposeDrawer({
     if (draft?.bcc.length) setShowBcc(true);
   }, [draft]);
 
-  const editable = draft ? EDITABLE.has(draft.status) : false;
+  const auth = useQuery({ queryKey: ['auth'], queryFn: getAuthStatus });
+  const audit = useOutboundPolicy();
+  const original = accounts.data?.find(a => a.id === draft?.accountId);
+  const collaborative = original?.permissions || original?.sharedByMe || original?.teamMailbox;
+  const reviewing = !!collaborative && draft?.status === 'pending' && draft.createdByUserId !== auth.data?.user?.id;
+  const editable = !!draft && !reviewing && EDITABLE.has(draft.status);
+  const reviewed = !!draft?.reviewedBy && draft.reviewedRevision === draft.revision;
 
   /** 点「抄送 / 密送」后展开那一行并聚焦（草稿里本来就有的不抢焦点） */
   const [revealed, setRevealed] = useState<'cc' | 'bcc' | null>(null);
@@ -402,7 +409,44 @@ function ComposeDrawer({
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [customAt, setCustomAt] = useState<Dayjs | null>(null);
 
+  const approval = async (action: 'submit' | 'review') => {
+    if (!draft || busy) return;
+    setBusy(action);
+    try {
+      if (action === 'submit') {
+        dirty.current = true;
+        await save();
+      }
+      await api(`/api/v1/drafts/${draftId}/${action}`, { method: 'POST', body: action === 'review' ? { revision: draft.revision } : {} });
+      message.success(action === 'review' ? t.sharing.reviewed : t.sharing.submitted);
+      touched.current = true;
+      void qc.invalidateQueries({ queryKey: ['drafts'] });
+      setOpen(false);
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const send = async (sendAt?: Dayjs) => {
+    if (!canSend) {
+      if (draft?.status !== 'pending') await approval('submit');
+      return;
+    }
+    if (reviewing && draft) {
+      setBusy('send');
+      try {
+        const sent = await api<Draft>(`/api/v1/drafts/${draftId}/send`, { method: 'POST', body: { revision: draft.revision } });
+        onSent({ ...sent, sendDelaySec: draft.sendDelaySec });
+        setOpen(false);
+      } catch (e) {
+        message.error((e as Error).message);
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
     // 用户审阅的附件：取这次渲染里显示的 draft（send 是同一次渲染创建的闭包），不读查询缓存。
     // 缓存可能已被实时事件刷新（比如 Agent 刚加了附件）而界面还没重绘；闭包里的数据只会比屏幕旧，不会比屏幕新
     const reviewedAttachments = (draft?.attachments ?? []).map((a) => a.path).join('\n');
@@ -556,8 +600,9 @@ function ComposeDrawer({
   const watchedFromAddress = Form.useWatch('fromAddress', form) as string | null | undefined;
   const currentFromAddress = watchedFromAddress === undefined ? (draft?.fromAddress ?? null) : watchedFromAddress;
   const fromValue = accountId != null ? encodeFrom(accountId, currentFromAddress) : undefined;
-  const accountList = accounts.data ?? [];
+  const accountList = accounts.data?.filter(a => !a.permissions || a.permissions.includes('draft')) ?? [];
   const currentAccount = accountList.find((a) => a.id === accountId);
+  const canSend = !!currentAccount && (!currentAccount.permissions || currentAccount.permissions.includes('send'));
   const currentSender = currentAccount ? senderOf({ fromAddress: currentFromAddress }, currentAccount) : null;
   const invalidAlias = Boolean(currentSender?.invalid && currentFromAddress);
   const showDot = accountList.length > 1 || accountList.some((a) => (a.aliases?.length ?? 0) > 0);
@@ -579,8 +624,12 @@ function ComposeDrawer({
 
   const alerts = draft && (
     <>
+      {audit.data?.enabled && <Alert showIcon type="info" title={t.sharing.auditOn} description={t.sharing.auditHint} />}
+      {editable && !canSend && <Alert type="info" showIcon title={draft.status === 'pending' ? t.sharing.pending : t.sharing.noSend} />}
+      {draft.status === 'pending' && draft.reviewedBy && <Alert type={reviewed && !touched.current ? 'success' : 'warning'}
+        title={reviewed && !touched.current ? t.sharing.reviewed : t.sharing.changed} showIcon />}
       {editable && invalidAlias && <Alert type="warning" showIcon title={t.compose.aliasRemovedAlert(currentFromAddress!)} />}
-      {draft.status === 'pending' && (
+      {draft.status === 'pending' && canSend && (
         <Alert type="info" showIcon icon={<RobotOutlined />} title={t.compose.pendingFrom(t.compose.source[draft.source])} description={draft.note || undefined} />
       )}
       {draft.status === 'failed' && <Alert type="error" showIcon title={t.compose.failedAlert} description={draft.error || undefined} />}
@@ -683,7 +732,7 @@ function ComposeDrawer({
       />
     </Tooltip>
   );
-  const trashButton = draft && draft.status !== 'queued' && draft.status !== 'sending' && (
+  const trashButton = draft && !reviewing && draft.status !== 'queued' && draft.status !== 'sending' && (
     <Popconfirm
       title={draft.status === 'sent' ? t.compose.deleteSentTitle : t.compose.deleteDraftTitle}
       description={draft.status === 'sent' ? t.compose.deleteSentDesc : undefined}
@@ -705,6 +754,11 @@ function ComposeDrawer({
   // 不能编辑时（待发送、已发送…）底栏的操作
   const readonlyActions = draft && (
     <>
+      {reviewing && <>
+        {canSend && <Button type="primary" loading={busy === 'send'} disabled={!!busy} onClick={() => void send()}>{t.compose.approveAndSend}</Button>}
+        {!reviewed && <Button type={canSend ? 'default' : 'primary'} disabled={!!busy} loading={busy === 'review'} onClick={() => void approval('review')}>{t.sharing.review}</Button>}
+        {rejectButton}
+      </>}
       {draft.status === 'queued' && <Button onClick={cancelQueued}>{scheduled ? t.compose.cancelSchedule : t.compose.undoSend}</Button>}
       {draft.status === 'sent' && draft.threadId && (
         <Button
@@ -916,8 +970,11 @@ function ComposeDrawer({
     draft &&
     (editable ? (
       <div className="cv-foot">
-        {sendGroup}
-        {rejectButton}
+        {canSend && sendGroup}
+        {(currentAccount?.permissions || currentAccount?.teamMailbox || currentAccount?.sharedByMe) && draft.status !== 'pending' &&
+          <Button type={canSend ? 'default' : 'primary'} loading={busy === 'submit'} disabled={!!busy || uploading > 0}
+            onClick={() => void approval('submit')}>{t.sharing.submit}</Button>}
+        {canSend && rejectButton}
         {attachButton}
         {followSelect}
         <span className="cv-foot-gap" />
@@ -946,7 +1003,7 @@ function ComposeDrawer({
       rootClassName={`compose-modal${editable ? ' is-editing' : ''}${maximized && !narrow ? ' is-max' : ''}${narrow ? ' is-narrow' : ''}`}
       styles={{ body: { padding: 0 } }}
     >
-      {!draft ? (
+      {query.isError ? <Alert type="error" title={query.error.message} action={<Button onClick={() => setOpen(false)}>{t.common.close}</Button>} /> : !draft ? (
         <Flex justify="center" style={{ padding: 48 }}>
           <Spin />
         </Flex>

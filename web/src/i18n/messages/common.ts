@@ -28,6 +28,8 @@ const zh = {
   unknown: '未知',
   confirmDelete: '确定删除？',
   operationFailed: '操作失败',
+  adminRequired: '此操作需要管理员权限',
+  managedByAdmin: '由管理员配置',
   requestFailed: (status: number) => `请求失败（${status}）`,
   uploadFailed: (status: number) => `上传失败（${status}）`,
   // 日期
@@ -88,6 +90,8 @@ const en: typeof zh = {
   unknown: 'Unknown',
   confirmDelete: 'Delete this?',
   operationFailed: 'Something went wrong',
+  adminRequired: 'This action requires an administrator.',
+  managedByAdmin: 'Managed by your administrator',
   requestFailed: (status: number) => `Request failed (${status})`,
   uploadFailed: (status: number) => `Upload failed (${status})`,
   date: {

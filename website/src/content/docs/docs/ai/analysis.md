@@ -7,6 +7,10 @@ When analysis is on, AI reads every new message that reaches your inbox and prod
 
 Go to **AI → Mail analysis**. Analysis uses the **default model** from [Models](/docs/ai/models/), so set that up and enable AI first.
 
+The first user and existing users keep their preferences. Automatic analysis starts off for members added through the admin interface, SCIM or first SSO sign-in. Review the channel name, provider and endpoint hostname on this page before enabling it. The instance administrator chooses the processor. Each member chooses whether to enable analysis and which mailboxes to include. Manual analysis and backfills also send the required message content to that service.
+
+Transferring or deleting a mailbox removes it from an explicit selection. When the selection becomes empty, automatic analysis switches off. Select mailboxes or explicitly choose all mailboxes before turning it back on.
+
 ## What you get
 
 | Result | Description |

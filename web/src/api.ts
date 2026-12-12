@@ -16,7 +16,12 @@ export type UpdateStatus = { enabled: boolean; repo: string; latest: LatestRelea
 
 export type SendAlias = { email: string; name?: string };
 
+export type GrantScope = 'read' | 'organize' | 'draft' | 'send';
 export type AccountSummary = {
+  teamMailbox?: boolean;
+  sharedByMe?: boolean;
+  permissions?: GrantScope[];
+  defaultSender?: boolean;
   id: number;
   name: string;
   email: string;
@@ -33,6 +38,7 @@ export type AccountSummary = {
 };
 
 export type Account = {
+  teamMailbox?: boolean;
   id: number;
   name: string;
   email: string;
@@ -254,6 +260,7 @@ export type MessageSecurity = {
 };
 
 export type MessageDetail = {
+  claim?: { userId: number; username: string; claimedAt: string } | null;
   id: number;
   threadId: string;
   accountId: number;
@@ -406,6 +413,9 @@ export type DraftStatus = 'draft' | 'pending' | 'queued' | 'sending' | 'sent' | 
 export type DraftAttachment = { path: string; filename: string; contentType: string; size: number };
 
 export type Draft = {
+  createdByUserId?: number | null;
+  reviewedBy?: number | null;
+  reviewedRevision?: number | null;
   id: number;
   accountId: number;
   fromAddress: string | null;
@@ -441,6 +451,9 @@ export type DraftSummary = Pick<
   Draft,
   | 'id'
   | 'accountId'
+  | 'reviewedBy'
+  | 'reviewedRevision'
+  | 'revision'
   | 'fromAddress'
   | 'mode'
   | 'sourceMessageId'
@@ -555,6 +568,17 @@ export type AiSettings = {
   categoryLabels: Record<string, string>;
 };
 
+export type AiAnalysisSettings = {
+  enabled: boolean;
+  accountIds: number[] | null;
+  ai: { enabled: boolean; hasApiKey: boolean; model: string; channelName: string | null; provider: string | null; hostname: string | null };
+  accounts: Array<{ accountId: number; inbox: number; analyzed: number }>;
+  last24h: number;
+  queued: number;
+};
+
+export const getAiAnalysisSettings = () => api<AiAnalysisSettings>('/api/admin/ai/analysis');
+
 export type AiPurpose = 'classify' | 'reply' | 'report' | 'search' | 'title' | 'assistant' | 'translate' | 'labels' | 'test';
 
 export type AiRequestRow = {
@@ -619,9 +643,28 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message);
   }
+}
+
+export function ssoErrorMessage(code?: string) {
+  const messages: Record<string, string> = {
+    ...t.sso.errors,
+    break_glass_protected: t.members.breakGlassProtected, last_login_method: t.sso.lastLoginMethod,
+    last_admin: t.sso.lastAdmin, identity_already_bound: t.sso.identityTaken,
+    provider_identity_immutable: t.sso.providerImmutable, identity_bind_requires_unclaimed: t.sso.prebindHint,
+    client_secret_decision_required: t.sso.secretRequiredOnChange, invalid_session_max_age: t.sso.sessionMaxAgeInvalid,
+    identity_management_failed: t.sso.failed, sso_failed: t.sso.failed,
+  };
+  return code && Object.hasOwn(messages, code) ? messages[code] : undefined;
+}
+
+function responseError(status: number, error: unknown, fallback: string) {
+  const code = typeof error === 'string' ? error : undefined;
+  const message = status === 403 && code === 'admin_required' ? t.common.adminRequired : ssoErrorMessage(code) || code || fallback;
+  return new ApiError(message, status, code);
 }
 
 /** 每个请求都带上当前界面语言，后端的报错、标签等按它返回 */
@@ -638,7 +681,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     credentials: 'same-origin',
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.error ?? t.common.requestFailed(res.status), res.status);
+  if (!res.ok) throw responseError(res.status, data?.error, t.common.requestFailed(res.status));
   return data as T;
 }
 
@@ -683,7 +726,7 @@ export async function uploadDraftAttachment(draftId: number, file: File): Promis
     credentials: 'same-origin',
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.error ?? t.common.uploadFailed(res.status), res.status);
+  if (!res.ok) throw responseError(res.status, data?.error, t.common.uploadFailed(res.status));
   return data as Draft;
 }
 
@@ -760,16 +803,20 @@ export type SemanticSearchResult = {
 };
 
 export type OAuthProvider = 'microsoft' | 'google';
-export type OAuthConfig = { clientId: string; tenant: string; hasSecret: boolean; secretHint: string | null; redirectUri: string; proxyId: number | null };
+export type OAuthAvailability = { configured: boolean; clientId: string; redirectUri: string };
+export type OAuthConfig = OAuthAvailability & { tenant: string; hasSecret: boolean; secretHint: string | null; proxyId: number | null };
 
 export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks4';
 
-export type ProxyItem = {
+export type ProxySummary = {
   id: number;
   name: string;
   protocol: ProxyProtocol;
   host: string;
   port: number;
+};
+
+export type ProxyItem = ProxySummary & {
   username: string | null;
   hasPassword: boolean;
   /** 使用这个代理的邮箱数 */
@@ -778,7 +825,30 @@ export type ProxyItem = {
 
 export type ProxyTestResult = { ok: true; ms: number } | { ok: false; error: string };
 
-export type CurrentUser = { id: number; username: string; locale: Locale };
+export type UserRole = 'admin' | 'member';
+export type CurrentUser = { id: number; username: string; locale: Locale; role: UserRole };
+export type AuthStatus = { needsSetup: boolean; user: CurrentUser | null; multiUser: boolean; mustChangePassword?: boolean };
+export type AdminUser = CurrentUser & { canPrebind: boolean; breakGlass: boolean; disabled: boolean; createdAt: string; accountCount: number; canResetPassword?: boolean };
+
+type CreateUser = { username: string; password: string; role?: UserRole };
+type UpdateUser = { role?: UserRole; disabled?: boolean };
+const USERS_URL = '/api/admin/users';
+
+export const getAuthStatus = () => api<AuthStatus>('/api/auth/status');
+export const listUsers = () => api<{ items: AdminUser[] }>(USERS_URL);
+export const createUser = (body: CreateUser) => api<AdminUser>(USERS_URL, { method: 'POST', body });
+export const updateUser = (id: number, body: UpdateUser) => api<AdminUser>(`${USERS_URL}/${id}`, { method: 'PATCH', body });
+export const resetUserPassword = (id: number, password: string) =>
+  api<{ ok: true }>(`${USERS_URL}/${id}/reset-password`, { method: 'POST', body: { password } });
+type MemberMailbox = Pick<AccountSummary, 'id' | 'email'>;
+export const listMemberAccounts = (id: number) => api<{ items: MemberMailbox[] }>(`${USERS_URL}/${id}/accounts`);
+export const transferAccount = (id: number, toUserId: number) =>
+  api<MemberMailbox & { userId: number }>(`/api/admin/accounts/${id}/transfer`, { method: 'POST', body: { toUserId } });
+export const deleteUser = (id: number, body?: { transferAccountsTo: number } | { deleteAccounts: true }) =>
+  api<{ ok: true }>(`${USERS_URL}/${id}`, { method: 'DELETE', body });
 
 /** 保存界面语言到账号（换设备也一样，通知、报告、AI 回答也按它生成） */
 export const saveLocale = (locale: Locale) => api<CurrentUser>('/api/auth/locale', { method: 'PUT', body: { locale } });
+
+export const setUserBreakGlass = (id: number, enabled: boolean, currentPassword: string) =>
+  api<AdminUser>(`${USERS_URL}/${id}/break-glass`, { method: 'POST', body: { enabled, currentPassword } });

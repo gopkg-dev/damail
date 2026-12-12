@@ -1,0 +1,28 @@
+import { api } from '../api';
+export type IdentityProvider = {
+  id: number; slug: string; name: string; type: 'oidc'; issuer: string; clientId: string; hasClientSecret: boolean;
+  scopes: string; claims: { username: string; email: string; name: string; groups: string };
+  allowedEmailDomains: string[]; jitProvisioning: boolean; defaultRole: 'admin' | 'member'; adminGroups: string[];
+  requireEmailVerified: boolean; sessionMaxAgeSec: number | null; enabled: boolean; callbackUrl: string; backchannelLogoutUrl: string;
+};
+export type ProviderInput = Omit<IdentityProvider, 'id' | 'hasClientSecret' | 'callbackUrl' | 'backchannelLogoutUrl'> & { clientSecret?: string };
+export type Identity = { id: number; userId?: number; providerId: number; name: string; slug: string; subject: string; email: string | null; lastLoginAt: string | null };
+export type SsoPolicy = { disableMemberPassword: boolean; scimHardDelete: boolean };
+export type ScimToken = { id: number; name: string; prefix: string; providerId: number; createdAt: string; lastUsedAt: string | null; revokedAt: string | null };
+const ROOT = '/api/admin/sso';
+export const publicProviders = () => api<{ slug: string; name: string }[]>('/api/auth/sso/providers');
+export const publicSsoPolicy = () => api<Pick<SsoPolicy, 'disableMemberPassword'>>('/api/auth/sso/policy');
+export const listIdentityProviders = () => api<{ items: IdentityProvider[] }>(`${ROOT}/providers`);
+export const saveIdentityProvider = (body: ProviderInput, id?: number) => api<IdentityProvider>(`${ROOT}/providers${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body });
+export const deleteIdentityProvider = (id: number) => api<void>(`${ROOT}/providers/${id}`, { method: 'DELETE' });
+export const testIdentityProvider = (id: number) => api<{ ok: boolean; signingKeys: number; callbackUrl: string; backchannelLogoutUrl: string; rpLogout: boolean }>(`${ROOT}/providers/${id}/test`, { method: 'POST' });
+export const getSsoPolicy = () => api<SsoPolicy>(`${ROOT}/policy`);
+export const saveSsoPolicy = (body: SsoPolicy) => api<SsoPolicy>(`${ROOT}/policy`, { method: 'PUT', body });
+export const listIdentities = () => api<{ items: Identity[] }>(`${ROOT}/identities`);
+export const myIdentities = () => api<{ items: Identity[]; hasPassword: boolean; breakGlass: boolean }>('/api/auth/sso/identities');
+export const linkIdentity = (slug: string) => api<{ url: string }>(`/api/auth/sso/${slug}/link/start?redirect=/settings/identities`, { method: 'POST' });
+export const prebindIdentity = (userId: number, body: { providerId: number; subject: string }) => api<Identity>(`${ROOT}/users/${userId}/identities`, { method: 'POST', body });
+export const unlinkIdentity = (id: number, userId?: number) => api<void>(userId ? `${ROOT}/users/${userId}/identities/${id}` : `/api/auth/sso/identities/${id}`, { method: 'DELETE' });
+export const listScimTokens = () => api<{ baseUrl: string; items: ScimToken[] }>(`${ROOT}/tokens`);
+export const createScimToken = (body: { name: string; providerId: number }) => api<ScimToken & { token: string }>(`${ROOT}/tokens`, { method: 'POST', body });
+export const revokeScimToken = (id: number) => api<void>(`${ROOT}/tokens/${id}`, { method: 'DELETE' });

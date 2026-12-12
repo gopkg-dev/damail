@@ -7,6 +7,7 @@ import { withImapWriter } from '../sync/imap-writer.js';
 import { nextUid, refreshUnread } from '../sync/status.js';
 import type { Scope } from './mail.js';
 import { L } from '../i18n/index.js';
+import { threadAccountSql } from './tenancy.js';
 
 export type FlagPatch = { seen?: boolean; flagged?: boolean; answered?: boolean };
 export type MoveTarget = 'inbox' | 'archive' | 'trash' | 'junk' | { folderId: number };
@@ -45,10 +46,8 @@ async function loadGroups(scope: Scope, ids: number[]): Promise<Group[]> {
     .from(messages)
     .innerJoin(folders, eq(folders.id, messages.folderId))
     .innerJoin(accounts, eq(accounts.id, messages.accountId))
-    .where(inArray(messages.id, ids));
+    .where(and(inArray(messages.id, ids), threadAccountSql(sql`${messages.accountId}`, scope)));
   if (rows.length !== new Set(ids).size) throw new ActionError(L('部分邮件不存在', 'Some messages do not exist'), 404);
-  if (scope.accountIds && rows.some((r) => !scope.accountIds!.includes(r.accountId)))
-    throw new ActionError(L('无权操作该邮件', 'Not allowed to access this message'), 403);
   const groups = new Map<number, Group>();
   for (const r of rows) {
     let g = groups.get(r.folderId);
@@ -276,7 +275,7 @@ export async function setReplyDismissed(scope: Scope, ids: number[], dismissed: 
   const uniqueIds = [...new Set(ids)];
   if (!uniqueIds.length) return { updated: 0, ids: [] as number[] };
   const groups = await loadGroups(scope, uniqueIds);
-  const scopeCond = scope.accountIds
+  const scopeCond = !scope.system
     ? scope.accountIds.length
       ? sql`AND c.account_id = ANY(${sql.param(scope.accountIds)}::int[])`
       : sql`AND false`
@@ -357,7 +356,7 @@ export async function threadMessageIds(scope: Scope, threadIds: string[], action
     .innerJoin(folders, eq(folders.id, messages.folderId))
     .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
     .where(
-      and(inArray(messages.threadId, threadIds), scope.accountIds ? inArray(messages.accountId, scope.accountIds.length ? scope.accountIds : [-1]) : undefined),
+      and(inArray(messages.threadId, threadIds), threadAccountSql(sql`${messages.accountId}`, scope)),
     );
 
   const byThread = new Map<string, typeof rows>();
@@ -366,6 +365,7 @@ export async function threadMessageIds(scope: Scope, threadIds: string[], action
     list.push(r);
     byThread.set(r.threadId, list);
   }
+  if (threadIds.some((id) => !byThread.has(id))) throw new ActionError('not found', 404);
   const latest = (list: typeof rows) =>
     list.reduce((a, b) => (b.date.getTime() > a.date.getTime() || (b.date.getTime() === a.date.getTime() && b.id > a.id) ? b : a));
 

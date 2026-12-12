@@ -19,6 +19,8 @@ docker compose pull && docker compose up -d
 
 数据库迁移在启动时自动执行。升级前建议先备份数据库。
 
+[Agent 运维手册](/zh/docs/agent-operations/#带备份的升级)包含数据库、`/data` 和 `.env` 的备份与校验、启动检查，以及回滚时如何恢复匹配的数据库与镜像。
+
 想固定在某个版本，在 `.env` 里写：
 
 ```ini
@@ -26,6 +28,10 @@ DAMAIL_VERSION=v0.2.0
 ```
 
 每个版本的变化见 [GitHub Releases](https://github.com/gopkg-dev/damail/releases)，网页上「设置 → 关于 → 更新日志」也能看到。
+
+## 成员安全记录迁移
+
+启动时迁移器自动应用 `0035_member_security`，新增 `security_events` 和 `users.unclaimed`。旧版本没有完整的登录历史，已有账户按已认领处理，启用中的成员可自行绑定身份。安全记录从升级后开始积累。首位用户和已有成员的个人 AI 偏好保持不变，新成员默认关闭自动分析。升级后核对迁移日志、现有会话和邮箱范围。
 
 ## 新版本提示
 

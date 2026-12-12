@@ -9,6 +9,7 @@ import { useCompose } from '../components/Compose';
 import { SenderAvatar } from '../components/SenderAvatar';
 import { useAccounts, usePendingDrafts, useStats } from '../hooks/data';
 import { greeting, shortDate } from '../lib/format';
+import { permits, permitsAll } from '../lib/mailboxPermissions';
 import { defaultSenderId } from '../lib/accountOrder';
 import { NEEDS_REPLY_Q } from '../lib/search';
 import { Summary } from './ReportsPage';
@@ -44,6 +45,7 @@ export function OverviewPage({ username }: { username: string }) {
   const stats = useStats();
   const pending = usePendingDrafts();
   const accounts = useAccounts();
+  const writable = accounts.data?.filter(a => permits(a, 'draft'));
   const needsReply = useThreads('inbox', NEEDS_REPLY_Q);
   const important = useThreads('important', 'is:unread');
   const report = useLatestDaily();
@@ -122,8 +124,8 @@ export function OverviewPage({ username }: { username: string }) {
         <Button
           type="primary"
           icon={<EditOutlined />}
-          disabled={!accounts.data?.length}
-          onClick={() => compose({ mode: 'new', accountId: defaultSenderId(accounts.data) })}
+          disabled={!writable?.length}
+          onClick={() => compose({ mode: 'new', accountId: defaultSenderId(writable) })}
         >
           {t.layout.compose}
         </Button>
@@ -191,6 +193,7 @@ export function OverviewPage({ username }: { username: string }) {
                 type="text"
                 className="overview-row-action"
                 icon={<CheckOutlined />}
+                disabled={!permitsAll(accounts.data, th.accountIds, 'organize')}
                 loading={dismissing === th.threadId}
                 aria-label={t.overview.dismissNeedsReply}
                 onClick={(e) => {

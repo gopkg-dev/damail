@@ -41,3 +41,9 @@ test('按名称排序支持数字序，重名时按邮箱地址和 id 稳定兜�
     [10, 5, 8, 3],
   );
 });
+
+test('转入更小的邮箱 ID 后仍选用接收人原来的默认发件人', () => {
+  const list = [{ id: 8 }, { id: 5, defaultSender: true }, { id: 1 }];
+  assert.equal(defaultSenderId(list), 5);
+  assert.equal(defaultSenderId(moveAccount(list, 2, 0)), 5);
+});

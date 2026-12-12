@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
@@ -8,6 +8,7 @@ import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { ActionError } from './actions.js';
 import { fetchVia, proxyUrlById } from './proxy.js';
 import { L } from '../i18n/index.js';
+import { invalidateAccounts } from './tenancy.js';
 
 /**
  * 邮箱的 OAuth2 登录：Microsoft（Outlook / Hotmail / Microsoft 365）和 Google（Gmail）。
@@ -114,6 +115,7 @@ const maskSecret = (v: string) => (v.length > 12 ? `${v.slice(0, 4)}${'*'.repeat
 export async function getOAuthConfig(p: OAuthProvider) {
   const c = await loadConfig(p);
   return {
+    configured: Boolean(c?.clientId && c.clientSecretEnc),
     clientId: c?.clientId ?? '',
     tenant: c?.tenant || 'common',
     hasSecret: Boolean(c?.clientSecretEnc),
@@ -172,7 +174,8 @@ export async function oauthAuthorizeUrl(p: OAuthProvider, userId: number, accoun
   });
   // 重新授权时直接定位到原来的账号
   if (accountId) {
-    const account = await db.query.accounts.findFirst({ where: eq(accounts.id, accountId) });
+    const account = await db.query.accounts.findFirst({ where: and(eq(accounts.id, accountId), eq(accounts.userId, userId)) });
+    if (!account) throw new ActionError('not found', 404);
     if (account) params.set('login_hint', account.email);
   }
   return `${spec.authorizeUrl(c)}?${params}`;
@@ -264,18 +267,20 @@ export async function completeOAuth(p: OAuthProvider, userId: number, state: str
   const done = completed.get(state);
   if (done && done.expires > Date.now() && done.userId === userId && done.provider === p) return done.result;
   const pend = pending.get(state);
-  pending.delete(state);
   if (!pend || pend.expires < Date.now() || pend.userId !== userId || pend.provider !== p)
     throw new Error(L('授权已过期，请重新发起', 'Authorization expired; start again'));
+  pending.delete(state);
   const result = exchangeCode(p, pend, code);
   completed.set(state, { provider: p, userId, result, expires: Date.now() + 10 * 60_000 });
   return result;
 }
 
 async function exchangeCode(p: OAuthProvider, pend: PendingAuth, code: string): Promise<Account> {
+  const userId = pend.userId;
   const spec = SPECS[p];
   // 重新授权已有邮箱时沿用它的代理，新邮箱用 OAuth 应用设置的代理
-  const reauth = pend.accountId ? await db.query.accounts.findFirst({ where: eq(accounts.id, pend.accountId) }) : undefined;
+  const reauth = pend.accountId ? await db.query.accounts.findFirst({ where: and(eq(accounts.id, pend.accountId), eq(accounts.userId, userId)) }) : undefined;
+  if (pend.accountId && !reauth) throw new ActionError('not found', 404);
   const c = await loadConfig(p);
   const proxyId = reauth ? reauth.proxyId : (c?.proxyId ?? null);
   const t = await tokenRequest(p, { grant_type: 'authorization_code', code, redirect_uri: oauthRedirectUri(p), code_verifier: pend.verifier }, proxyId);
@@ -292,7 +297,7 @@ async function exchangeCode(p: OAuthProvider, pend: PendingAuth, code: string): 
     JSON.stringify({ refreshToken: t.refresh_token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000 } satisfies StoredTokens),
   );
 
-  const existing = pend.accountId ? reauth : await db.query.accounts.findFirst({ where: eq(accounts.email, who.email) });
+  const existing = pend.accountId ? reauth : await db.query.accounts.findFirst({ where: and(eq(accounts.email, who.email), eq(accounts.userId, userId)) });
   if (existing) {
     if (pend.accountId && existing.email.toLowerCase() !== who.email)
       throw new Error(
@@ -306,16 +311,19 @@ async function exchangeCode(p: OAuthProvider, pend: PendingAuth, code: string): 
     const [row] = await db
       .update(accounts)
       .set({ ...servers, authType: 'oauth2', protocol: spec.account.protocol, secretEnc, username: who.email, status: 'connecting', lastError: null })
-      .where(eq(accounts.id, existing.id))
+      .where(and(eq(accounts.id, existing.id), eq(accounts.userId, userId)))
       .returning();
+    if (!row) throw new ActionError('not found', 404);
     tokenVersion.set(existing.id, (tokenVersion.get(existing.id) ?? 0) + 1);
     tokenCache.delete(existing.id);
     refreshing.delete(existing.id);
-    return row!;
+    invalidateAccounts(userId);
+    return row;
   }
   const [row] = await db
     .insert(accounts)
     .values({
+      userId,
       name: who.email,
       email: who.email,
       displayName: who.name,
@@ -327,6 +335,7 @@ async function exchangeCode(p: OAuthProvider, pend: PendingAuth, code: string): 
       proxyId,
     })
     .returning();
+  invalidateAccounts(userId);
   return row!;
 }
 

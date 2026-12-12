@@ -5,7 +5,7 @@
  * Base URL 指向 OpenCode Go 时自动带 x-opencode-session（后台按用途、助手按对话）和 User-Agent。
  */
 import assert from 'node:assert/strict';
-import { after, afterEach, before, describe, test } from 'node:test';
+import { after, afterEach, before, describe, test } from './tenant-test.js';
 import { desc, eq } from 'drizzle-orm';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';
 
@@ -68,7 +68,7 @@ const auth = () => ({
   kind: 'session' as const,
   userId: env.users.alice.id,
   scopes: ['read', 'organize', 'draft', 'send', 'automation', 'admin'],
-  scope: { accountIds: null },
+  scope: { system: true as const },
 });
 
 before(async () => {

@@ -56,6 +56,10 @@ const zh = {
   confirmPassword: '确认新密码',
   passwordMismatch: '两次输入的新密码不一致',
   confirmPlaceholder: '再输入一次新密码',
+  requiredPasswordTitle: '请修改临时密码',
+  requiredPasswordHint: '设置新密码后即可进入 DaMail。',
+  temporaryPassword: '临时密码',
+  passwordUnchanged: '新密码须与临时密码不同',
 };
 
 const en: typeof zh = {
@@ -112,6 +116,10 @@ const en: typeof zh = {
   confirmPassword: 'Confirm new password',
   passwordMismatch: "The new passwords don't match",
   confirmPlaceholder: 'Enter the new password again',
+  requiredPasswordTitle: 'Change your temporary password',
+  requiredPasswordHint: 'Set a new password to continue to DaMail.',
+  temporaryPassword: 'Temporary password',
+  passwordUnchanged: 'Choose a password different from the temporary one.',
 };
 
 export default { zh, en };

@@ -187,8 +187,8 @@ function buildConfiguration(opts: ProviderOptions): Configuration {
     },
     interactions: { url: async (_ctx, interaction) => `/oauth/interaction/${interaction.uid}` },
     async findAccount(_ctx, id) {
-      const user = await db.query.users.findFirst({ where: eq(users.id, Number(id)), columns: { id: true } });
-      if (!user) return undefined;
+      const user = await db.query.users.findFirst({ where: eq(users.id, Number(id)), columns: { id: true, disabledAt: true, mustChangePassword: true } });
+      if (!user || user.disabledAt || user.mustChangePassword) return undefined;
       return { accountId: String(user.id), claims: async () => ({ sub: String(user.id) }) };
     },
     features: {

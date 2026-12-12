@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { requireSession, type AppEnv } from '../auth/index.js';
+import { requireAdmin, requireSession, type AppEnv } from '../auth/index.js';
 import { DEFAULT_PACK, SIGNAL_CODES } from '../lib/phishing-rules.js';
 import { getAiConfig } from '../services/ai.js';
 import { getSecuritySettings, saveSecuritySettings } from '../services/security.js';
@@ -28,8 +28,8 @@ const payload = async (settings: Awaited<ReturnType<typeof getSecuritySettings>>
 
 export const securityAdminRoutes = new Hono<AppEnv>()
   .use(requireSession())
-  .get('/security/settings', async (c) => c.json(await payload(await getSecuritySettings())))
+  .get('/security/settings', requireAdmin(), async (c) => c.json(await payload(await getSecuritySettings())))
   // PUT 整体替换（没给的字段恢复默认）
-  .put('/security/settings', async (c) => c.json(await payload(await saveSecuritySettings(await c.req.json()))))
+  .put('/security/settings', requireAdmin(), async (c) => c.json(await payload(await saveSecuritySettings(await c.req.json()))))
   // PATCH 只改给出的字段：检测方式、检测规则、品牌规则、信任名单分在不同页面，各自保存互不覆盖
-  .patch('/security/settings', async (c) => c.json(await payload(await saveSecuritySettings(await c.req.json(), 'patch'))));
+  .patch('/security/settings', requireAdmin(), async (c) => c.json(await payload(await saveSecuritySettings(await c.req.json(), 'patch'))));

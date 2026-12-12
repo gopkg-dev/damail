@@ -1,13 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { lt } from 'drizzle-orm';
+import { eq, lt } from 'drizzle-orm';
 import type { Context, MiddlewareHandler } from 'hono';
 import { routePath } from 'hono/route';
 import type { AppEnv, AuthContext } from '../auth/index.js';
 import { db } from '../db/index.js';
-import { auditLogs } from '../db/schema.js';
+import { accounts, apiKeys, auditLogs, mcpAuthorizations, outboundAudit, users } from '../db/schema.js';
+import { maybeUserId } from '../services/tenancy.js';
 
 export type AuditSource = 'web' | 'api' | 'mcp' | 'oauth' | 'system';
-type Info = { accountId?: number; target?: string; detail?: Record<string, unknown> };
+type Info = { userId?: number; accountId?: number; target?: string; detail?: Record<string, unknown> };
 type Entry = { actor: string; action: string } & Info;
 
 /**
@@ -57,10 +58,22 @@ type Row = typeof auditLogs.$inferInsert;
 
 function write(rows: Row[]) {
   if (!rows.length) return;
-  void db
-    .insert(auditLogs)
-    .values(rows)
-    .catch((err) => console.warn('[audit] 写入失败', err));
+  const contextUserId = maybeUserId();
+  void (async () => {
+    for (const row of rows) {
+      row.userId ??= contextUserId;
+      if (row.userId) continue;
+      const match = /^(user|key|oauth):(\d+)$/.exec(row.actor);
+      if (match) {
+        const id = Number(match[2]);
+        if (match[1] === 'user') row.userId = (await db.query.users.findFirst({ where: eq(users.id, id) }))?.id;
+        else if (match[1] === 'key') row.userId = (await db.query.apiKeys.findFirst({ where: eq(apiKeys.id, id) }))?.userId;
+        else row.userId = (await db.query.mcpAuthorizations.findFirst({ where: eq(mcpAuthorizations.id, id) }))?.userId;
+      }
+      if (!row.userId && row.accountId) row.userId = (await db.query.accounts.findFirst({ where: eq(accounts.id, row.accountId) }))?.userId;
+    }
+    await db.insert(auditLogs).values(rows);
+  })().catch((err) => console.warn('[audit] 写入失败', err));
 }
 
 // ---- 脱敏 ----
@@ -179,7 +192,7 @@ export function auditRequests(source: AuditSource): MiddlewareHandler<AppEnv> {
     // /api/* 下没有带 Authorization 头的请求来自网页（登录会话、登录页）
     const finalSource: AuditSource = source === 'api' && !open && c.req.header('authorization') === undefined ? 'web' : source;
     ctx.source = finalSource;
-    const base = { source: finalSource, ip: ctx.ip, userAgent: ctx.userAgent, durationMs: Date.now() - started };
+    const base = { userId: auth?.userId, source: finalSource, ip: ctx.ip, userAgent: ctx.userAgent, durationMs: Date.now() - started };
     const actor = actorFor(auth);
     const tool = ctx.tool;
 
@@ -189,6 +202,7 @@ export function auditRequests(source: AuditSource): MiddlewareHandler<AppEnv> {
         ctx.entries.map((e) => ({
           ...e,
           ...base,
+          userId: e.userId ?? base.userId,
           status: tool?.status ?? status,
           detail: tool ? { ...e.detail, tool: tool.name } : e.detail,
         })),
@@ -274,6 +288,7 @@ export async function purgeAuditLogs() {
   const days = await auditRetentionDays();
   if (!days) return 0;
   const cutoff = new Date(Date.now() - days * 86_400_000);
+  await db.delete(outboundAudit).where(lt(outboundAudit.sentAt, cutoff));
   const removed = await db.delete(auditLogs).where(lt(auditLogs.createdAt, cutoff)).returning({ id: auditLogs.id });
   return removed.length;
 }

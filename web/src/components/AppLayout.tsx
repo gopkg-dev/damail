@@ -60,7 +60,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Dropdown, Flex, Layout, Menu, Tooltip, theme, type MenuProps } from 'antd';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { api, type AccountSummary, type CurrentUser, type Folder } from '../api';
+import { api, type AccountSummary, type AuthStatus, type Folder } from '../api';
 import { t } from '../i18n';
 import { useAccounts, useCategories, useDraftList, useFolders, useLabels, useLiveEvents, usePendingDrafts, useStats } from '../hooks/data';
 import { useNewRelease } from '../hooks/updates';
@@ -70,6 +70,8 @@ import { defaultSenderId } from '../lib/accountOrder';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
 import { labelHasName, labelName } from './Labels';
+import { AuditNotice } from './OutboundAudit';
+import { SecurityEvents } from './SecurityEvents';
 import { AccountSettingsModal } from './AccountSettings';
 import { AccountOrderButton } from './AccountOrderButton';
 import { ASSISTANT_EXPANDED_KEY, Assistant, preloadAssistant, readAssistantPref, writeAssistantPref } from './Assistant';
@@ -223,21 +225,21 @@ const STATUS_TOKEN: Record<Exclude<AccountSummary['status'], 'idle'>, 'colorPrim
   disabled: 'colorTextQuaternary',
 };
 
-export function AppLayout({ username, userId }: { username: string; userId: number }) {
+export function AppLayout({ userId, username, isAdmin }: { userId: number; username: string; isAdmin: boolean }) {
   return (
     <ComposeProvider>
-      <Shell userId={userId} username={username} />
+      <Shell userId={userId} username={username} isAdmin={isAdmin} />
     </ComposeProvider>
   );
 }
 
-function Shell({ username, userId }: { username: string; userId: number }) {
+function Shell({ userId, username, isAdmin }: { userId: number; username: string; isAdmin: boolean }) {
   useLiveEvents(userId);
   const compose = useCompose();
   const pending = usePendingDrafts();
   const pendingCount = pending.data?.length ?? 0;
   // GitHub 上有更新的正式版本：设置图标、「更新日志」和头像菜单的版本号上挂红点
-  const newRelease = useNewRelease();
+  const newRelease = useNewRelease(isAdmin);
   const newDot = newRelease ? <span className="nav-dot" title={t.about.newVersionBadge} /> : null;
   // 草稿面板里各分类的数量；已发送会越来越多，不显示
   const draftCount = {
@@ -351,7 +353,10 @@ function Shell({ username, userId }: { username: string; userId: number }) {
   }, [section, location.pathname, location.search]);
   const openSection = (next: Section) => {
     if (collapsed && hasPanel(next)) toggleCollapsed(false);
-    if (next !== section) navigate(lastPath.current[next]);
+    if (next !== section) {
+      const path = lastPath.current[next];
+      navigate(!isAdmin && path === '/ai/models' ? '/ai/analysis' : path);
+    }
   };
 
   const items: Record<PanelSection, MenuProps['items']> = useMemo(() => {
@@ -391,7 +396,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
         label: (
           <Tooltip title={`${a.email} · ${t.layout.accountStatus[a.status]}${a.lastError ? `：${a.lastError}` : ''}`} placement="right">
             <Flex justify="space-between" align="center" gap={8}>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.name}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{(a.permissions || a.teamMailbox) && `${t.sharing.shared} · `}{a.name}</span>
               {!openKeys.includes(`acc:${a.id}`) && a.inboxUnread > 0 && <span style={{ marginInlineEnd: 18 }}>{unreadMark(a.inboxUnread)}</span>}
             </Flex>
           </Tooltip>
@@ -516,7 +521,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
           ],
         },
         ...(accountItems.length
-          ? group(row(t.layout.mail.accounts, <AccountOrderButton accounts={accounts.data ?? []} compact />), accountItems, 'accounts')
+          ? group(row(t.layout.mail.accounts, <AccountOrderButton accounts={accounts.data?.filter(a => !a.permissions) ?? []} compact />), accountItems, 'accounts')
           : []),
       ],
       drafts: DRAFT_TABS.map((tab) => ({
@@ -561,6 +566,9 @@ function Shell({ username, userId }: { username: string; userId: number }) {
         ...group(t.layout.settings.basic, [
           { key: '/settings/appearance', icon: <BgColorsOutlined />, label: t.layout.settings.appearance },
           { key: '/settings/language', icon: <TranslationOutlined />, label: t.layout.settings.language },
+          ...(isAdmin ? [{ key: '/settings/members', icon: <TeamOutlined />, label: t.members.title },
+            { key: '/settings/sso', icon: <SafetyCertificateOutlined />, label: t.sso.title },
+            { key: '/settings/scim', icon: <TeamOutlined />, label: t.sso.scimTitle }] : []),
         ]),
         ...group(t.layout.settings.mailAccess, [
           { key: '/settings/accounts', icon: <MailOutlined />, label: t.layout.settings.accounts },
@@ -606,6 +614,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     draftCount.outbox,
     draftCount.failed,
     newDot,
+    isAdmin,
   ]);
 
   // 侧栏菜单项左键点击去的地址
@@ -705,26 +714,37 @@ function Shell({ username, userId }: { username: string; userId: number }) {
 
   const componentSize = useComponentSize();
   const radiusScale = RADIUS[useRadius()].scale;
-  const { message } = AntApp.useApp();
-  useUpdateNotice();
+  const { message, modal } = AntApp.useApp();
+  useUpdateNotice(isAdmin);
   // 先把登录状态改成未登录，界面立即切到登录页；再清掉其余缓存的数据。
   // 不能直接 qc.clear()：登录状态的查询也会被删掉，页面收不到变化，看起来点了没反应
-  const logout = async () => {
+  const logout = async (sso?: boolean) => {
     try {
-      await api('/api/auth/logout', { method: 'POST' });
+      if (sso === undefined) {
+        const result = await api<{ available: boolean }>('/api/auth/sso/logout').catch(() => ({ available: false }));
+        if (result.available) {
+          modal.confirm({ title: t.sso.logoutTitle, content: t.sso.logoutHint,
+            okText: t.sso.globalLogout, cancelText: t.sso.localLogout, closable: true,
+            onOk: () => logout(true), onCancel: () => logout(false) });
+          return;
+        }
+      }
+      const result = await api<{ logoutUrl?: string }>(`/api/auth/logout${sso ? '?sso=1' : ''}`, { method: 'POST' });
       publishIdentity(null);
+      if (result.logoutUrl) { window.location.assign(result.logoutUrl); return; }
     } catch (e) {
       message.error((e as Error).message);
       return;
     }
-    qc.setQueryData<{ needsSetup: boolean; user: CurrentUser | null }>(['auth'], { needsSetup: false, user: null });
+    qc.setQueryData<AuthStatus>(['auth'], (old) => ({ needsSetup: false, user: null, multiUser: old?.multiUser ?? false }));
     qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
   };
 
   const panelHidden = collapsed || !hasPanel(section) || assistantFull;
   // 在别的分区或者面板收起时看不到未读数，在「邮件」图标上挂个红点
   const mailDot = (panelHidden || section !== 'mail') && totalUnread > 0;
-  const startCompose = () => compose({ mode: 'new', accountId: Number(params.get('account')) || defaultSenderId(accounts.data) });
+  const writable = accounts.data?.filter(a => !a.permissions || a.permissions.includes('draft'));
+  const startCompose = () => compose({ mode: 'new', accountId: writable?.find(a => a.id === Number(params.get('account')))?.id ?? defaultSenderId(writable) });
   const current = SECTIONS.find((x) => x.key === section)!;
 
   const railItem = (x: (typeof SECTIONS)[number]) => (
@@ -839,7 +859,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
               type="primary"
               aria-label={t.layout.compose}
               icon={<EditOutlined />}
-              disabled={!accounts.data?.length}
+              disabled={!writable?.length}
               style={{ width: 40, height: 40, marginBottom: 8, flex: 'none' }}
               onClick={startCompose}
             />
@@ -886,7 +906,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
           placement="topLeft"
           menu={{
             items: [
-              { type: 'group', label: t.layout.admin(username) },
+              { type: 'group', label: isAdmin ? t.layout.admin(username) : username },
               { key: 'settings', icon: <UserOutlined />, label: t.layout.accountSettings },
               { type: 'divider' },
               { key: 'logout', icon: <LogoutOutlined />, label: t.layout.logout, danger: true },
@@ -946,11 +966,12 @@ function Shell({ username, userId }: { username: string; userId: number }) {
               />
             </Tooltip>
           </Flex>
+          <AuditNotice />
           {section === 'mail' && (
             <Button
               type="primary"
               icon={<EditOutlined />}
-              disabled={!accounts.data?.length}
+              disabled={!writable?.length}
               onClick={startCompose}
               className="compose-button"
               style={{ margin: '0 8px 8px', flex: 'none' }}
@@ -1028,7 +1049,8 @@ function Shell({ username, userId }: { username: string; userId: number }) {
       </Layout.Content>
       <Assistant open={assistantOpen} expanded={assistantExpanded} username={username} onClose={() => setAssistantOpen(false)} onExpand={expandAssistant} />
       <NavContextMenu target={navMenu} onClose={closeNavMenu} />
-      <AccountSettingsModal open={settingsOpen} username={username} onClose={() => setSettingsOpen(false)} />
+      <SecurityEvents key={userId} userId={userId} />
+      <AccountSettingsModal userId={userId} open={settingsOpen} username={username} onClose={() => setSettingsOpen(false)} />
     </Layout>
   );
 }

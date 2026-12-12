@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
-import { saveLocale, type CurrentUser } from '../api';
+import { saveLocale, type AuthStatus } from '../api';
 import { getLocale, setLocale, t, type Locale } from '../i18n';
 
 /**
@@ -12,7 +12,7 @@ export function useChangeLocale() {
   const { message } = App.useApp();
   return (next: Locale) => {
     if (next === getLocale()) return;
-    qc.setQueryData<{ needsSetup: boolean; user: CurrentUser | null }>(['auth'], (old) => (old?.user ? { ...old, user: { ...old.user, locale: next } } : old));
+    qc.setQueryData<AuthStatus>(['auth'], (old) => (old?.user ? { ...old, user: { ...old.user, locale: next } } : old));
     setLocale(next);
     saveLocale(next).catch(() => message.warning(t.layout.localeSaveFailed));
   };

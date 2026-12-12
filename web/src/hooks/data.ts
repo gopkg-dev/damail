@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router';
 import { t } from '../i18n';
 import { desktopPermission, notifyInbox, trackForeground } from '../lib/desktopNotifications';
 import { useDesktopNotifications } from '../lib/theme';
-import { api, type AccountSummary, type Category, type DraftSummary, type Folder, type Label, type PromptItem, type ProxyItem } from '../api';
+import { api, type AccountSummary, type Category, type DraftSummary, type Folder, type Label, type PromptItem, type ProxySummary } from '../api';
 import { setCategoryCatalog } from '../components/Insight';
 
 export function useAccounts() {
@@ -64,7 +64,7 @@ export function usePrompts() {
 }
 
 export function useProxies() {
-  return useQuery({ queryKey: ['proxies'], queryFn: () => api<ProxyItem[]>('/api/admin/proxies') });
+  return useQuery({ queryKey: ['proxies'], queryFn: () => api<ProxySummary[]>('/api/admin/proxies') });
 }
 
 /** 邮箱、OAuth 应用选代理用的下拉选项 */
@@ -108,7 +108,7 @@ export function useLiveEvents(userId: number) {
     };
 
     const stop = openLiveSession(userId, desktop, (es, signal, reconnect) => {
-      if (switched || reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft'));
+      if (switched || reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft', 'labels', 'rules', 'security-events'));
       es.addEventListener('messages.new', (e) => {
         schedule('threads', 'thread', 'accounts', 'folders', 'stats');
         onInbox(signal, (e as MessageEvent).data);

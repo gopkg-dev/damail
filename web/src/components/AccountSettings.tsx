@@ -1,4 +1,7 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { myIdentities } from '../api/sso';
+import { SecurityEvents } from './SecurityEvents';
+import { MySsoIdentities } from './SsoIdentities';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Form, Input, Modal } from 'antd';
 import { useState } from 'react';
 import { api } from '../api';
@@ -8,9 +11,11 @@ import { horizontalForm, tip } from '../lib/form';
 type Values = { username: string; currentPassword: string; newPassword?: string; confirmPassword?: string };
 
 /** 修改登录用户名 / 密码。改密码后其他设备上的登录会失效 */
-export function AccountSettingsModal({ open, username, onClose }: { open: boolean; username: string; onClose: () => void }) {
+export function AccountSettingsModal({ userId, open, username, onClose }: { userId: number; open: boolean; username: string; onClose: () => void }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const identities = useQuery({ queryKey: ['sso-my-identities'], queryFn: myIdentities, enabled: open });
+  const hasPassword = identities.data?.hasPassword !== false;
   const [form] = Form.useForm<Values>();
   const [saving, setSaving] = useState(false);
   const nextName = (Form.useWatch('username', form) ?? username).trim();
@@ -42,12 +47,12 @@ export function AccountSettingsModal({ open, username, onClose }: { open: boolea
       onCancel={onClose}
       onOk={() => form.submit()}
       okText={t.common.save}
-      okButtonProps={{ disabled: !dirty }}
+      okButtonProps={{ disabled: !dirty || !hasPassword }}
       confirmLoading={saving}
       width={440}
       destroyOnHidden
     >
-      <Form
+      {hasPassword && <Form
         form={form}
         {...horizontalForm(undefined, { marginTop: 16 })}
         className="form-compact"
@@ -90,7 +95,9 @@ export function AccountSettingsModal({ open, username, onClose }: { open: boolea
         </Form.Item>
         {/* 输入框里按回车直接保存 */}
         <button type="submit" hidden />
-      </Form>
+      </Form>}
+      <MySsoIdentities showPasswordHint />
+      {open && <SecurityEvents userId={userId} history />}
     </Modal>
   );
 }

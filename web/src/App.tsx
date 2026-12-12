@@ -1,12 +1,16 @@
 import { publishIdentity } from './lib/liveSession';
+import { SsoSettingsPage, ScimSettingsPage } from './pages/settings/SsoPages';
+import { SsoIdentitiesPage } from './components/SsoIdentities';
 import { useQuery } from '@tanstack/react-query';
-import { Flex, Spin } from 'antd';
-import { useEffect } from 'react';
+import { Alert, Flex, Spin } from 'antd';
+import { useEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
-import { api, type CurrentUser } from './api';
-import { getLocale, isLocale, setLocale } from './i18n';
+import { getAuthStatus } from './api';
+import { getLocale, isLocale, setLocale, t } from './i18n';
 import { AppLayout } from './components/AppLayout';
+import { SettingsPage } from './components/SettingsPage';
 import { AuthPage } from './pages/AuthPage';
+import { RequiredPasswordPage } from './pages/auth/RequiredPasswordPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { MailPage } from './pages/MailPage';
 import { OAuthResultPage } from './pages/OAuthResultPage';
@@ -20,6 +24,7 @@ import { ChangelogPage } from './pages/settings/ChangelogPage';
 import { AccountsPage } from './pages/settings/AccountsPage';
 import { AppearancePage } from './pages/settings/AppearancePage';
 import { LanguagePage } from './pages/settings/LanguagePage';
+import { MembersPage } from './pages/settings/MembersPage';
 import { OAuthAppsPage } from './pages/settings/OAuthAppsPage';
 import { ProxiesPage } from './pages/settings/ProxiesPage';
 import { SecurityBrandsPage } from './pages/ai/security/BrandsPage';
@@ -39,10 +44,8 @@ import { ChannelsPage } from './pages/ai/ChannelsPage';
 import { DeliveriesPage } from './pages/notify/DeliveriesPage';
 import { RulesPage } from './pages/ai/RulesPage';
 
-type AuthStatus = { needsSetup: boolean; user: CurrentUser | null };
-
 export function App() {
-  const status = useQuery({ queryKey: ['auth'], queryFn: () => api<AuthStatus>('/api/auth/status') });
+  const status = useQuery({ queryKey: ['auth'], queryFn: getAuthStatus });
   const userId = status.data?.user?.id;
   useEffect(() => {
     if (userId !== undefined) publishIdentity(userId);
@@ -54,9 +57,6 @@ export function App() {
   }, [saved]);
   const { pathname } = useLocation();
 
-  // 授权结果页不经过登录，「登录已过期」这类错误也要能看到
-  if (pathname === '/oauth/result') return <OAuthResultPage />;
-
   if (status.isPending) {
     return (
       <Flex align="center" justify="center" style={{ height: '100%' }}>
@@ -64,7 +64,18 @@ export function App() {
       </Flex>
     );
   }
-  if (!status.data?.user) return <AuthPage mode={status.data?.needsSetup ? 'setup' : 'login'} />;
+  if (status.data?.mustChangePassword) return <RequiredPasswordPage />;
+  // 授权结果页允许匿名打开，「登录已过期」这类错误也要能看到。
+  if (pathname === '/oauth/result') return <OAuthResultPage />;
+  const user = status.data?.user;
+  if (!user) return <AuthPage mode={status.data?.needsSetup ? 'setup' : 'login'} />;
+
+  const isAdmin = user.role === 'admin';
+  const adminPage = (title: string, page: ReactNode) => isAdmin ? page : (
+    <SettingsPage title={title}>
+      <Alert type="info" showIcon title={t.common.managedByAdmin} />
+    </SettingsPage>
+  );
 
   return (
     <Routes>
@@ -75,8 +86,8 @@ export function App() {
       <Route path="/ai/channels" element={<Navigate to="/notify/channels" replace />} />
       <Route path="/settings/rules" element={<Navigate to="/ai/rules" replace />} />
       <Route path="/settings/audit" element={<Navigate to="/audit" replace />} />
-      <Route element={<AppLayout userId={status.data.user.id} username={status.data.user.username} />}>
-        <Route path="/" element={<OverviewPage username={status.data.user.username} />} />
+      <Route element={<AppLayout userId={user.id} username={user.username} isAdmin={isAdmin} />}>
+        <Route path="/" element={<OverviewPage username={user.username} />} />
         <Route path="/mail" element={<MailPage />} />
         <Route path="/outbox" element={<OutboxPage />} />
         <Route path="/dashboard" element={<DashboardPage />} />
@@ -84,29 +95,33 @@ export function App() {
         <Route path="/contacts" element={<ContactsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/reports/:id" element={<ReportsPage />} />
-        <Route path="/settings/appearance" element={<AppearancePage userId={status.data.user.id} />} />
+        <Route path="/settings/appearance" element={<AppearancePage userId={user.id} />} />
         <Route path="/settings/language" element={<LanguagePage />} />
-        <Route path="/settings/accounts" element={<AccountsPage />} />
-        <Route path="/settings/oauth" element={<OAuthAppsPage />} />
-        <Route path="/settings/proxies" element={<ProxiesPage />} />
-        <Route path="/settings/mcp" element={<McpConnectPage />} />
+        <Route path="/settings/members" element={isAdmin ? <MembersPage currentUserId={user.id} /> : <Navigate to="/settings/accounts" replace />} />
+        <Route path="/settings/sso" element={adminPage(t.sso.title, <SsoSettingsPage />)} />
+        <Route path="/settings/scim" element={adminPage(t.sso.scimTitle, <ScimSettingsPage />)} />
+        <Route path="/settings/identities" element={<SsoIdentitiesPage />} />
+        <Route path="/settings/accounts" element={<AccountsPage isAdmin={isAdmin} />} />
+        <Route path="/settings/oauth" element={adminPage(t.oauthApps.title, <OAuthAppsPage />)} />
+        <Route path="/settings/proxies" element={<ProxiesPage isAdmin={isAdmin} />} />
+        <Route path="/settings/mcp" element={<McpConnectPage isAdmin={isAdmin} />} />
         <Route path="/settings/api" element={<ApiKeysPage />} />
-        <Route path="/settings/mcp-oauth" element={<McpOAuthSettingsPage />} />
-        <Route path="/settings/mcp-authorizations" element={<McpAuthorizationsPage />} />
-        <Route path="/settings/about" element={<AboutPage />} />
-        <Route path="/settings/changelog" element={<ChangelogPage />} />
-        <Route path="/audit" element={<AuditLogsPage />} />
-        <Route path="/ai/models" element={<AiSettingsPage />} />
-        <Route path="/ai/analysis" element={<AnalysisPage />} />
+        <Route path="/settings/mcp-oauth" element={adminPage(t.mcpOAuth.settingsTitle, <McpOAuthSettingsPage />)} />
+        <Route path="/settings/mcp-authorizations" element={<McpAuthorizationsPage isAdmin={isAdmin} />} />
+        <Route path="/settings/about" element={<AboutPage isAdmin={isAdmin} />} />
+        <Route path="/settings/changelog" element={<ChangelogPage isAdmin={isAdmin} />} />
+        <Route path="/audit" element={<AuditLogsPage isAdmin={isAdmin} />} />
+        <Route path="/ai/models" element={adminPage(t.aiSettings.title, <AiSettingsPage />)} />
+        <Route path="/ai/analysis" element={<AnalysisPage isAdmin={isAdmin} />} />
         <Route path="/ai/labels" element={<LabelsPage />} />
         <Route path="/ai/prompts" element={<PromptsPage />} />
-        <Route path="/ai/rules" element={<RulesPage />} />
-        <Route path="/ai/requests" element={<AiRequestsPage />} />
-        <Route path="/ai/stats" element={<AiStatsPage />} />
-        <Route path="/security" element={<SecurityModePage />} />
-        <Route path="/security/rules" element={<SecurityRulesPage />} />
-        <Route path="/security/brands" element={<SecurityBrandsPage />} />
-        <Route path="/security/trusted" element={<SecurityTrustedPage />} />
+        <Route path="/ai/rules" element={<RulesPage isAdmin={isAdmin} />} />
+        <Route path="/ai/requests" element={<AiRequestsPage isAdmin={isAdmin} />} />
+        <Route path="/ai/stats" element={<AiStatsPage isAdmin={isAdmin} />} />
+        <Route path="/security" element={adminPage(t.security.page.modeTitle, <SecurityModePage />)} />
+        <Route path="/security/rules" element={adminPage(t.security.page.rulesTitle, <SecurityRulesPage />)} />
+        <Route path="/security/brands" element={adminPage(t.security.page.brandsTitle, <SecurityBrandsPage />)} />
+        <Route path="/security/trusted" element={adminPage(t.security.page.trustedTitle, <SecurityTrustedPage />)} />
         <Route path="/notify/channels" element={<ChannelsPage />} />
         <Route path="/notify/deliveries" element={<DeliveriesPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

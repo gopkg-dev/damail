@@ -1,8 +1,9 @@
 import { ApiOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, App, Button, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Table, Tooltip, Typography } from 'antd';
 import { useState } from 'react';
-import { api, type ProxyItem, type ProxyProtocol, type ProxyTestResult } from '../../api';
+import { api, type ProxyItem, type ProxyProtocol, type ProxySummary, type ProxyTestResult } from '../../api';
+import { SettingsPage } from '../../components/SettingsPage';
 import { TableFill } from '../../components/TableFill';
 import { useProxies } from '../../hooks/data';
 import { horizontalForm, tip } from '../../lib/form';
@@ -19,12 +20,42 @@ const DEFAULT_TARGET = 'imap.gmail.com:993';
 
 type FormValues = { name: string; protocol: ProxyProtocol; host: string; port: number; username?: string; password?: string; target: string };
 
-const address = (p: Pick<ProxyItem, 'protocol' | 'host' | 'port'>) => `${p.protocol}://${p.host.includes(':') ? `[${p.host}]` : p.host}:${p.port}`;
+const address = (p: ProxySummary) => `${p.protocol}://${p.host.includes(':') ? `[${p.host}]` : p.host}:${p.port}`;
 
-export function ProxiesPage() {
+export function ProxiesPage({ isAdmin }: { isAdmin: boolean }) {
+  return isAdmin ? <ProxyManager /> : <ReadOnlyProxies />;
+}
+
+function ReadOnlyProxies() {
+  const list = useProxies();
+  return (
+    <SettingsPage title={t.proxies.title} description={t.common.managedByAdmin} fill>
+      {list.isError && <Alert type="error" showIcon title={list.error.message} style={{ marginBottom: 12 }} />}
+      <TableFill>
+        {(y) => (
+          <Table<ProxySummary>
+            rowKey="id"
+            bordered
+            loading={list.isPending}
+            dataSource={list.data}
+            pagination={false}
+            scroll={{ x: 480, y }}
+            locale={{ emptyText: t.proxies.empty }}
+            columns={[
+              { title: t.proxies.name, dataIndex: 'name', width: 200, ellipsis: true },
+              { title: t.proxies.address, render: (_, proxy) => <Typography.Text code>{address(proxy)}</Typography.Text> },
+            ]}
+          />
+        )}
+      </TableFill>
+    </SettingsPage>
+  );
+}
+
+function ProxyManager() {
   const { message } = App.useApp();
   const qc = useQueryClient();
-  const list = useProxies();
+  const list = useQuery({ queryKey: ['proxies', 'manage'], queryFn: () => api<ProxyItem[]>('/api/admin/proxies') });
   const [editing, setEditing] = useState<ProxyItem | 'new' | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<number | 'form' | null>(null);

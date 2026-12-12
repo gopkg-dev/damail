@@ -17,18 +17,19 @@ function OAuthAppPanel({ provider }: { provider: OAuthProvider }) {
   const qc = useQueryClient();
   const meta = OAUTH_META[provider];
   const cfg = useOAuthConfig(provider);
+  const config = cfg.data && 'hasSecret' in cfg.data ? cfg.data : undefined;
   const [form] = Form.useForm<Values>();
   const [saving, setSaving] = useState(false);
   const redirectUri = cfg.data?.redirectUri;
 
   // 已保存的密钥显示成首尾几位加星号，没改动就不提交
   useEffect(() => {
-    if (cfg.data) form.setFieldsValue({ clientId: cfg.data.clientId, clientSecret: cfg.data.secretHint ?? '', proxyId: cfg.data.proxyId });
-  }, [cfg.data, form]);
+    if (config) form.setFieldsValue({ clientId: config.clientId, clientSecret: config.secretHint ?? '', proxyId: config.proxyId });
+  }, [config, form]);
 
   const save = async () => {
     const v = await form.validateFields();
-    const changed = v.clientSecret && v.clientSecret !== cfg.data?.secretHint;
+    const changed = v.clientSecret && v.clientSecret !== config?.secretHint;
     setSaving(true);
     try {
       const next = await api<OAuthConfig>(`/api/admin/oauth/${provider}`, {
@@ -82,10 +83,10 @@ function OAuthAppPanel({ provider }: { provider: OAuthProvider }) {
           name="clientSecret"
           label={provider === 'google' ? t.oauthApps.clientSecretGoogle : t.oauthApps.clientSecretMicrosoft}
           tooltip={tip(t.accountForm.secretTip)}
-          rules={cfg.data?.hasSecret ? [] : [{ required: true, message: t.oauthApps.clientSecretRequired }]}
+          rules={config?.hasSecret ? [] : [{ required: true, message: t.oauthApps.clientSecretRequired }]}
         >
           {/* 还是遮盖值时点进去全选，直接输入就是替换，不会把星号混进新密钥 */}
-          <Input allowClear autoComplete="off" spellCheck={false} onFocus={(e) => e.target.value === cfg.data?.secretHint && e.target.select()} />
+          <Input allowClear autoComplete="off" spellCheck={false} onFocus={(e) => e.target.value === config?.secretHint && e.target.select()} />
         </Form.Item>
         <ProxyField help={t.oauthApps.proxyHelp(meta.consoleName.replace(/ .*/, ''))} />
         {redirectUri && !redirectUri.startsWith('https://') && !redirectUri.startsWith('http://localhost') && (
@@ -103,7 +104,7 @@ function OAuthAppPanel({ provider }: { provider: OAuthProvider }) {
 
 function TabLabel({ provider }: { provider: OAuthProvider }) {
   const cfg = useOAuthConfig(provider);
-  const ready = Boolean(cfg.data?.clientId && cfg.data.hasSecret);
+  const ready = Boolean(cfg.data?.configured);
   return (
     <Space size={8}>
       {provider === 'microsoft' ? 'Microsoft' : 'Google'}

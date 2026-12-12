@@ -1,10 +1,13 @@
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
+import { accounts } from '../db/schema.js';
 import { intlLocale, L } from '../i18n/index.js';
 import { prompt } from './catalog.js';
 import { CATEGORIES, generateJson, getAiConfig } from './ai.js';
 import { searchCandidates, type Scope, type SearchCandidate } from './mail.js';
 import { TZ } from './reports.js';
+import { accountScopeSql } from './tenancy.js';
 
 /**
  * 语义搜索：用户用自然语言描述想找的邮件，模型先把它拆成过滤条件和几组同义关键词（中英文、简称都覆盖），
@@ -44,11 +47,12 @@ export type SemanticResult = SearchCandidate & { reason: string };
 export async function semanticSearch(scope: Scope, query: string, opts: { limit?: number } = {}) {
   const limit = Math.min(Math.max(opts.limit ?? 20, 1), 50);
   const config = await getAiConfig();
-  const accounts = (await db.query.accounts.findMany({ columns: { id: true, name: true, email: true } })).filter(
-    (a) => !scope.accountIds || scope.accountIds.includes(a.id),
-  );
+  const mailboxes = await db.query.accounts.findMany({
+    where: accountScopeSql(sql`${accounts.id}`, scope),
+    columns: { name: true, email: true },
+  });
 
-  const plan = await generateJson(planSystem(accounts), query, PlanSchema, { purpose: 'search', shape: PLAN_SHAPE, effort: 'low', maxTokens: 2048, config });
+  const plan = await generateJson(planSystem(mailboxes), query, PlanSchema, { purpose: 'search', shape: PLAN_SHAPE, effort: 'low', maxTokens: 2048, config });
   const filters = sanitizeFilters(plan.filters);
   const groups = plan.keywords
     .map((g) => [...new Set(g.map((t) => t.trim()).filter((t) => t.length >= 2 && t.length <= 40))].slice(0, 8))

@@ -22,6 +22,7 @@ import { WaitingLine } from './FollowUp';
 import { InsightTags } from './Insight';
 import { LabelTags } from './Labels';
 import { SenderAvatar } from './SenderAvatar';
+import { permitsAll } from '../lib/mailboxPermissions';
 import { ThreadContextMenu, type ThreadMenuTarget } from './ThreadContextMenu';
 
 type Props = {
@@ -83,8 +84,8 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     }
     return null;
   }, [accountId, folderId, accountById, folders.data]);
-  const enabledAccounts = useMemo(() => (accounts.data ?? []).filter((a) => a.enabled), [accounts.data]);
-  const targetAccounts = scopedToSingle ? (targetAccount?.enabled ? [targetAccount] : []) : enabledAccounts;
+  const enabledAccounts = useMemo(() => (accounts.data ?? []).filter((a) => a.enabled && !a.permissions), [accounts.data]);
+  const targetAccounts = scopedToSingle ? (targetAccount?.enabled && !targetAccount.permissions ? [targetAccount] : []) : enabledAccounts;
   const canSync = targetAccounts.length > 0;
   const [syncRequesting, setSyncRequesting] = useState(false);
   const syncing = syncRequesting || targetAccounts.some((a) => a.status === 'syncing');
@@ -428,6 +429,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     );
   };
 
+  const canBatch = permitsAll(accounts.data, checkedItems.flatMap(t => t.accountIds), 'organize');
   const batchButton = (action: ThreadBatchAction, title: string, icon: React.ReactNode, danger?: boolean) => (
     <Tooltip title={title}>
       <Button
@@ -437,7 +439,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
         icon={icon}
         aria-label={title}
         loading={acting === action}
-        disabled={!!acting && acting !== action}
+        disabled={!canBatch || (!!acting && acting !== action)}
         onClick={() => void runBatch(action)}
       />
     </Tooltip>

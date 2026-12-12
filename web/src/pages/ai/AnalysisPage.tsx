@@ -3,19 +3,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, App, Button, Card, Flex, Form, InputNumber, Progress, Space, Spin, Switch, Tag, Typography, theme } from 'antd';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { api, type IgnoredSender } from '../../api';
+import { api, getAuthStatus, getAiAnalysisSettings, type AiAnalysisSettings, type IgnoredSender } from '../../api';
 import { AccountScope, accountScopeRule } from '../../components/AccountScope';
 import { SettingRow } from '../../components/SettingsPage';
 import { intlLocale, t } from '../../i18n';
-
-type Analysis = {
-  enabled: boolean;
-  accountIds: number[] | null;
-  ai: { enabled: boolean; hasApiKey: boolean; model: string; channelName: string | null };
-  accounts: Array<{ accountId: number; inbox: number; analyzed: number }>;
-  last24h: number;
-  queued: number;
-};
 
 type FormValues = { enabled: boolean; accountIds: number[] | null };
 
@@ -34,7 +25,7 @@ function Metric({ label, value, children }: { label: string; value: ReactNode; c
   );
 }
 
-export function AnalysisPage() {
+export function AnalysisPage({ isAdmin }: { isAdmin: boolean }) {
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const qc = useQueryClient();
@@ -47,10 +38,11 @@ export function AnalysisPage() {
   const [backfill, setBackfill] = useState(100);
   const [queuing, setQueuing] = useState(false);
 
+  const auth = useQuery({ queryKey: ['auth'], queryFn: getAuthStatus });
   const ignored = useQuery({ queryKey: ['contacts', 'ignored'], queryFn: () => api<IgnoredSender[]>('/api/admin/ignored-senders') });
   const data = useQuery({
     queryKey: ['ai-analysis'],
-    queryFn: () => api<Analysis>('/api/admin/ai/analysis'),
+    queryFn: getAiAnalysisSettings,
     // 队列里有任务时刷新进度
     refetchInterval: (q) => (q.state.data?.queued ? 3000 : false),
   });
@@ -59,8 +51,8 @@ export function AnalysisPage() {
   const loaded = !!data.data;
   useEffect(() => {
     if (!loaded) return;
-    const d = qc.getQueryData<Analysis>(['ai-analysis'])!;
-    form.setFieldsValue({ enabled: d.enabled, accountIds: d.accountIds?.length ? d.accountIds : null });
+    const d = qc.getQueryData<AiAnalysisSettings>(['ai-analysis'])!;
+    form.setFieldsValue({ enabled: d.enabled, accountIds: d.accountIds });
   }, [loaded, form, qc]);
 
   if (data.isPending) return <Spin style={{ margin: 48 }} />;
@@ -120,17 +112,19 @@ export function AnalysisPage() {
             </Button>
           </Flex>
 
+          {auth.data?.multiUser && d.ai.channelName && <Alert type="info" showIcon title={t.analysis.destination}
+            description={[d.ai.channelName, d.ai.provider, d.ai.hostname].filter(Boolean).join(' · ')} />}
           {!aiReady && (
             <Alert
               type="warning"
               showIcon
               title={d.ai.enabled ? t.analysis.noKey : t.analysis.aiDisabled}
-              description={t.analysis.needModel}
-              action={
+              description={isAdmin ? t.analysis.needModel : t.common.managedByAdmin}
+              action={isAdmin && (
                 <Link to="/ai/models">
                   <Button size="small">{t.analysis.goModels}</Button>
                 </Link>
-              }
+              )}
             />
           )}
 
@@ -213,7 +207,9 @@ export function AnalysisPage() {
                 <Space size={8} wrap>
                   <Tag style={{ marginInlineEnd: 0 }}>{d.ai.model}</Tag>
                   {d.ai.channelName && <Typography.Text type="secondary">{d.ai.channelName}</Typography.Text>}
-                  <Link to="/ai/models">{t.analysis.change}</Link>
+                  {isAdmin ? <Link to="/ai/models">{t.analysis.change}</Link> : (
+                    <Typography.Text type="secondary">{t.common.managedByAdmin}</Typography.Text>
+                  )}
                 </Space>
               </SettingRow>
             </div>

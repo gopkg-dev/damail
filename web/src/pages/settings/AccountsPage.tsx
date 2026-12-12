@@ -1,4 +1,5 @@
-import { DeleteOutlined, EditOutlined, FolderOutlined, KeyOutlined, PlusOutlined, SignatureOutlined, SyncOutlined } from '@ant-design/icons';
+import { SharingDrawer, SharedWithMe } from '../../components/MailboxSharing';
+import { TeamOutlined, DeleteOutlined, EditOutlined, FolderOutlined, KeyOutlined, PlusOutlined, SignatureOutlined, SyncOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Drawer, Flex, Popconfirm, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
@@ -62,7 +63,7 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
   );
 }
 
-export function AccountsPage() {
+export function AccountsPage({ isAdmin }: { isAdmin: boolean }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -71,6 +72,7 @@ export function AccountsPage() {
   const defaultPoll = useSyncDefaults().data?.pollIntervalSec;
   const [editing, setEditing] = useState<Account | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [sharing, setSharing] = useState<Account | null>(null);
   const [foldersOf, setFoldersOf] = useState<Account | null>(null);
   const [signatureOf, setSignatureOf] = useState<Account | null>(null);
 
@@ -131,6 +133,7 @@ export function AccountsPage() {
           </Button>
         </Space>
       </Flex>
+      <SharedWithMe />
       <TableFill>
         {(y) => (
           <Table<Account>
@@ -146,7 +149,7 @@ export function AccountsPage() {
                 minWidth: 170,
                 render: (_, a) => (
                   <Flex vertical>
-                    <Typography.Text strong>{a.name}</Typography.Text>
+                    <Typography.Text strong>{a.name} {a.teamMailbox && <Tag color="blue">{t.sharing.team}</Tag>}</Typography.Text>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       {a.email}
                       {a.authType === 'oauth2' && (
@@ -228,11 +231,13 @@ export function AccountsPage() {
               },
               {
                 title: t.accounts.actions,
-                // OAuth 邮箱多一个「重新授权」，6 个按钮
-                width: 208,
+                width: 244,
                 fixed: 'end',
                 render: (_, a) => (
                   <Space size={0}>
+                    <Tooltip title={t.sharing.share}>
+                      <Button type="text" icon={<TeamOutlined />} aria-label={t.sharing.share} onClick={() => setSharing(a)} />
+                    </Tooltip>
                     <Tooltip title={t.accounts.syncNow}>
                       <Button
                         type="text"
@@ -283,7 +288,8 @@ export function AccountsPage() {
           />
         )}
       </TableFill>
-      <AccountForm open={formOpen} account={editing} onClose={() => setFormOpen(false)} />
+      {sharing && <SharingDrawer account={sharing} close={() => setSharing(null)} />}
+      <AccountForm open={formOpen} account={editing} onClose={() => setFormOpen(false)} isAdmin={isAdmin} />
       <FoldersDrawer account={foldersOf} onClose={() => setFoldersOf(null)} />
       <SignatureModal account={signatureOf} open={!!signatureOf} onClose={() => setSignatureOf(null)} />
     </div>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { after, before, test } from 'node:test';
+import { after, before, test } from './tenant-test.js';
 import { eq } from 'drizzle-orm';
 import type { ImapFlow } from 'imapflow';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';

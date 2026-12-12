@@ -4,6 +4,7 @@ import { aiRequests } from '../db/schema.js';
 import { acquireAiSlot, noteAiSuccess, noteRateLimited, RateLimitError } from './ai-limit.js';
 import type { AiConfig, ModelPrice } from './ai.js';
 import { TZ, addDays, rows, startOfDay } from './reports.js';
+import { maybeUserId } from './tenancy.js';
 
 export const AI_PURPOSES = ['classify', 'reply', 'report', 'search', 'title', 'assistant', 'translate', 'labels', 'test'] as const;
 export type AiPurpose = (typeof AI_PURPOSES)[number];
@@ -29,6 +30,7 @@ export function recordAiRequest(c: CallInfo, purpose: AiPurpose, r: { started: n
   db.insert(aiRequests)
     .values({
       purpose,
+      userId: maybeUserId(),
       channelId: c.channelId,
       channelName: c.channelName,
       provider: c.provider,

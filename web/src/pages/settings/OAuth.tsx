@@ -1,7 +1,7 @@
 import { GoogleOutlined, WindowsFilled } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, type ReactNode } from 'react';
-import { api, type Account, type OAuthConfig, type OAuthProvider } from '../../api';
+import { api, type Account, type OAuthAvailability, type OAuthConfig, type OAuthProvider } from '../../api';
 import { t } from '../../i18n';
 
 type Meta = {
@@ -86,7 +86,7 @@ export const OAUTH_PROVIDERS = Object.keys(OAUTH_META) as OAuthProvider[];
 export const oauthProviderOf = (account: Pick<Account, 'provider'>): OAuthProvider => (account.provider === 'gmail' ? 'google' : 'microsoft');
 
 export function useOAuthConfig(provider: OAuthProvider, enabled = true) {
-  return useQuery({ queryKey: ['oauth', provider], queryFn: () => api<OAuthConfig>(`/api/admin/oauth/${provider}`), enabled });
+  return useQuery({ queryKey: ['oauth', provider], queryFn: () => api<OAuthAvailability | OAuthConfig>(`/api/admin/oauth/${provider}`), enabled });
 }
 
 /** 在新标签页打开服务商登录页，原页面不动；accountId 表示给已有账户重新授权 */

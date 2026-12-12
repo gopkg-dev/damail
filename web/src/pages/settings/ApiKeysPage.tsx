@@ -146,7 +146,7 @@ export function ApiKeysPage() {
                       ))}
                     </TagList>
                   ) : (
-                    <Tag color="blue">{t.openApi.all}</Tag>
+                    <Tag color="blue">{t.sharing.owned}</Tag>
                   ),
               },
               { title: t.openApi.lastUsed, dataIndex: 'lastUsedAt', render: fromNow },
@@ -217,7 +217,7 @@ export function ApiKeysPage() {
             </div>
           </Form.Item>
           <Form.Item name="accountIds" label={t.openApi.accountsLabel} rules={[accountScopeRule]} style={{ marginBottom: 8 }}>
-            <AccountScope maxRows={3} />
+            <AccountScope includeShared maxRows={3} />
           </Form.Item>
         </Form>
       </Modal>

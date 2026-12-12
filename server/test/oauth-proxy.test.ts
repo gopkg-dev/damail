@@ -3,7 +3,7 @@
  * 底层请求用注入的 mock 代替，不连真实代理、不访问外网。
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { authorizeFlow, CIMD_CLIENT, CIMD_REDIRECT, setup, tokenRequest, type Env } from './helpers.js';
 
 let env: Env;

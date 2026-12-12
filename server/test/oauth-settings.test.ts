@@ -2,7 +2,7 @@
  * MCP OAuth 网页设置：保存后立即生效（不重启）、按客户端绑定回调地址、校验、关闭开关、启动时加载。
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { authorizeFlow, Browser, mcp, PASSWORD, setup, startAuthorize, STATIC_CLIENT, tokenRequest, type Env } from './helpers.js';
 
 let env: Env;

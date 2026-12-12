@@ -19,10 +19,13 @@ import { withImapWriter } from '../sync/imap-writer.js';
 import { getProvider } from '../sync/providers.js';
 import { setFlags } from './actions.js';
 import { composeHtml, composeText, extractInlineImages, senderOf } from './drafts.js';
+import { recordOutbound } from './outbound-audit.js';
 import { emitDraftEvent } from './notify.js';
 import { createFollowUpForSent } from './followups.js';
 import { L } from '../i18n/index.js';
 import { allowsPlaintext } from '../lib/transport-security.js';
+import type { Tx } from './member-lock.js';
+import { withAccountOwner, tenantScope, currentUserId } from './tenancy.js';
 
 const TICK_MS = 2000;
 const MAX_ATTEMPTS = 3;
@@ -182,9 +185,24 @@ async function saveToSent(account: Account, mail: Mail.Options): Promise<string 
   return null;
 }
 
+/** 投递不占用长事务，发送中的草稿阻止过户。每次落库仍与过户共用邮箱行锁。 */
+async function writeDelivery<T>(d: Draft, write: (tx: Tx) => Promise<T>) {
+  return db.transaction(async (tx) => {
+    const [owned] = await tx.select({ id: accounts.id }).from(accounts)
+      .where(and(eq(accounts.id, d.accountId), eq(accounts.userId, currentUserId()))).for('share');
+    if (!owned || !tenantScope().accountIds?.includes(d.accountId)) throw new Error('not found');
+    return write(tx);
+  });
+}
+
 async function deliver(d: Draft) {
-  const account = await db.query.accounts.findFirst({ where: eq(accounts.id, d.accountId) });
+  const account = await db.query.accounts.findFirst({ where: and(eq(accounts.id, d.accountId), eq(accounts.userId, currentUserId())) });
   if (!account) return finish(d, 'failed', L('账户不存在', 'Account not found'));
+  if (d.delegatedSenderId && !(await db.execute(sql`
+    SELECT 1 FROM account_grants g JOIN users u ON u.id = g.user_id AND u.disabled_at IS NULL
+    WHERE g.account_id = ${account.id} AND g.granted_by = ${account.userId}
+      AND g.user_id = ${d.delegatedSenderId} AND 'send' = ANY(g.scopes)`)).rowCount)
+    return finish(d, 'failed', L('发信委派已撤销', 'Sending permission was revoked'));
   const graph = account.protocol === 'graph';
   if (!graph && !account.smtpHost) return finish(d, 'failed', L('该账户没有配置 SMTP 服务器', 'This account has no SMTP server configured'));
 
@@ -219,7 +237,7 @@ async function deliver(d: Draft) {
       const message = describeSmtpError(err);
       console.warn(`[send] 草稿 ${d.id} 发送失败（第 ${d.attempts} 次）：${message}`);
       if (isRetryable(err) && d.attempts < MAX_ATTEMPTS) {
-        const [row] = await db
+        const [row] = await writeDelivery(d, (tx) => tx
           .update(drafts)
           .set({
             status: 'queued',
@@ -228,7 +246,7 @@ async function deliver(d: Draft) {
             updatedAt: new Date(),
           })
           .where(eq(drafts.id, d.id))
-          .returning();
+          .returning());
         return publish(row!);
       }
       return finish(d, 'failed', message);
@@ -237,7 +255,7 @@ async function deliver(d: Draft) {
     }
   }
 
-  await finish(d, 'sent', null, String(mail.messageId));
+  await finish(d, 'sent', null, String(mail.messageId), senderOf(d, account).address);
   console.log(`[send] 草稿 ${d.id} 已通过 ${d.fromAddress ?? account.email} 发出`);
 
   // 以下为发出后的收尾工作，失败只记录，不影响「已发送」状态
@@ -252,7 +270,7 @@ async function deliver(d: Draft) {
   }
   if (d.sourceMessageId && (d.mode === 'reply' || d.mode === 'replyAll')) {
     try {
-      await setFlags({ accountIds: null }, [d.sourceMessageId], { answered: true });
+      await setFlags(tenantScope(), [d.sourceMessageId], { answered: true });
     } catch {
       // 原邮件可能已被移动，忽略
     }
@@ -265,10 +283,10 @@ async function deliver(d: Draft) {
     }
   }
   if (notes.length)
-    await db
+    await writeDelivery(d, (tx) => tx
       .update(drafts)
       .set({ error: notes.join('；') })
-      .where(eq(drafts.id, d.id));
+      .where(eq(drafts.id, d.id)));
   syncEngine.syncNow(account.id);
 }
 
@@ -276,15 +294,21 @@ function publish(d: Draft) {
   bus.publish({ type: 'drafts.updated', accountId: d.accountId, draftId: d.id, status: d.status });
 }
 
-async function finish(d: Draft, status: 'sent' | 'failed', error: string | null, sentMessageId?: string) {
-  const [row] = await db
-    .update(drafts)
-    .set({ status, error, sentMessageId, sentAt: status === 'sent' ? new Date() : null, updatedAt: new Date() })
-    .where(eq(drafts.id, d.id))
-    .returning();
+async function finish(d: Draft, status: 'sent' | 'failed', error: string | null, sentMessageId?: string, sender?: string) {
+  const row = await writeDelivery(d, async tx => {
+    const [updated] = await tx.update(drafts)
+      .set({ status, error, sentMessageId, sentAt: status === 'sent' ? new Date() : null, updatedAt: new Date() })
+      .where(eq(drafts.id, d.id)).returning();
+    // 邮件服务商已确认收件。审计写入失败时保留投递结果，避免误报失败造成重复发信。
+    if (updated && sender) await tx.transaction(inner => recordOutbound(inner, updated, sender)).catch(() => {
+      console.error(`[send] 草稿 ${d.id} 已投递，外发审计写入失败`);
+    });
+    return updated;
+  });
+  if (!row) return;
   audit('system', `draft.${status}`, { accountId: d.accountId, target: `draft:${d.id}`, detail: error ? { error } : undefined });
-  publish(row!);
-  emitDraftEvent(`draft.${status}`, row!);
+  publish(row);
+  emitDraftEvent(`draft.${status}`, row);
 }
 
 let timer: NodeJS.Timeout | null = null;
@@ -294,15 +318,18 @@ async function tick() {
   if (running) return;
   running = true;
   try {
-    // 原子地认领到期的邮件，多实例部署时也不会重复发送
+    // 原子地认领到期的邮件，避免并发执行时重复发送同一封邮件。
     const due = await db
       .update(drafts)
       .set({ status: 'sending', attempts: sql`${drafts.attempts} + 1`, updatedAt: new Date() })
-      .where(sql`${drafts.id} IN (SELECT id FROM drafts WHERE status = 'queued' AND send_at <= now() ORDER BY send_at LIMIT 5 FOR UPDATE SKIP LOCKED)`)
+      .where(sql`${drafts.id} IN (SELECT d.id FROM drafts d JOIN accounts a ON a.id = d.account_id
+        JOIN users u ON u.id = a.user_id WHERE d.status = 'queued' AND u.disabled_at IS NULL AND d.send_at <= now()
+        ORDER BY d.send_at LIMIT 5 FOR UPDATE OF a, d SKIP LOCKED)`)
       .returning();
     for (const d of due) {
       publish(d);
-      await deliver(d).catch((err) => finish(d, 'failed', describeSmtpError(err)));
+      const handled = await withAccountOwner(d.accountId, async () => { await deliver(d).catch((err) => finish(d, 'failed', describeSmtpError(err))); return true; });
+      if (!handled) await db.update(drafts).set({ status: 'queued', attempts: sql`${drafts.attempts} - 1` }).where(and(eq(drafts.id, d.id), eq(drafts.status, 'sending')));
     }
   } catch (err) {
     console.warn('[send] 发件队列出错', err);

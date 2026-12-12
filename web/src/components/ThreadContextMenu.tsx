@@ -22,7 +22,8 @@ import { App, theme, type MenuProps } from 'antd';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router';
 import { api, withCopies, type ThreadBatchAction, type ThreadSummary } from '../api';
-import { useLabels } from '../hooks/data';
+import { menuActionAllowed } from '../lib/mailboxPermissions';
+import { useAccounts, useLabels } from '../hooks/data';
 import { t } from '../i18n';
 import { formatSendAt } from '../lib/format';
 import { useCompose } from './Compose';
@@ -57,6 +58,7 @@ export function ThreadContextMenu({
   const qc = useQueryClient();
   const navigate = useNavigate();
   const compose = useCompose();
+  const accounts = useAccounts().data;
   const labels = useLabels();
   if (!target) return null;
 
@@ -194,5 +196,7 @@ export function ThreadContextMenu({
       );
   };
 
-  return <ContextMenu x={target.x} y={target.y} items={items} onClick={onClick} onClose={onClose} />;
+  const accountIds = threads.flatMap(row => row.accountIds);
+  const visible = items.filter(item => menuActionAllowed(String(item?.key), accounts, accountIds));
+  return <ContextMenu x={target.x} y={target.y} items={visible} onClick={onClick} onClose={onClose} />;
 }

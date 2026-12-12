@@ -34,6 +34,7 @@
 | | |
 |---|---|
 | **邮件** | IMAP IDLE 实时推送、Microsoft Graph、会话归并、跨文件夹去重、中文搜索、富文本写信、发件别名、签名、延迟发送可撤销、定时发送 |
+| **团队与多用户** | 成员独立登录、邮箱数据按账户隔离，管理员可管理成员、OIDC/SCIM |
 | **钓鱼邮件检测（测试版）** | 默认使用本地离线规则，可选 AI 辅助判断。风险邮件集中展示，打开风险链接前会要求确认。正常邮件也可能触发提醒。 |
 | **AI** | 邮件分析（分类、优先级、是否需回复、摘要、关键信息提取）、根据邮件推荐自定义标签、自然语言搜索、带引用来源的站内助手、一键翻译、用量与费用统计 |
 | **自动化** | 支持 AI 条件和试运行的收信规则，推送到 Bark / 企业微信 / 钉钉 / 飞书 / Telegram / Webhook，日报周报、邮件统计、等回复追踪与跟进提醒 |
@@ -56,11 +57,37 @@ curl -fsSL https://damail.app/install.sh | sh
 curl -fsSL https://damail.app/install.sh | DAMAIL_PUBLIC_URL=https://mail.example.com sh
 ```
 
-**务必备份 `damail/.env`**，里面的 `MASTER_KEY` 用来加密邮箱凭证。以后升级只需再运行一次安装命令：`.env` 不会被改动，数据库迁移在启动时自动完成。
+**务必备份 `damail/.env`**，里面的 `MASTER_KEY` 用来加密邮箱凭证。升级前同时备份 PostgreSQL 和 `/data` 卷，数据库迁移会在启动时自动执行。[备份与回滚步骤](https://damail.app/zh/docs/agent-operations/#带备份的升级)
 
 安装选项、用 Docker Compose 手动安装、HTTPS 和反向代理见[快速开始](https://damail.app/zh/docs/quick-start/)。
 
+## 团队与多用户
+
+每位员工独立登录同一个 DaMail 实例。邮箱默认私有，持有人可按成员委派读取、整理、草稿审阅和发信权限。管理员没有额外的邮件访问权。
+
+**单人使用无需新增配置。** 升级时现有数据会自动归属首个管理员。保留原有 `MASTER_KEY`，现有登录、API Key 和 OAuth 授权继续有效。
+
+| 范围 | 管理员 | 成员 |
+|---|---|---|
+| 邮件与个人设置 | 管理自己的邮箱、规则、标签、通知、报表、API Key 和 OAuth 授权 | 同样管理自己账户内的数据与设置 |
+| 成员与身份 | 添加、停用和删除成员，分配角色，重设支持密码登录的账户密码，配置 OIDC 和 SCIM | 管理自己的登录方式和已绑定身份 |
+| 实例设置 | 管理共享 AI 模型和凭据、邮件安全、代理、MCP OAuth 和更新 | 使用共享功能，为自己的邮箱选择现有代理 |
+
+| 开户方式 | 适用场景 |
+|---|---|
+| 管理员在「设置 → 成员」手动创建 | 小团队或使用本地密码的账户。成员首次登录须修改初始密码。 |
+| OIDC 即时开户（JIT） | 员工首次通过单点登录时自动开户。 |
+| SCIM | 从目录或人事平台提前开户，并同步停用离职成员。 |
+
+应急访问时，在服务器上运行 `docker compose exec app node dist/index.js admin recover <用户名>`。命令只显示一次临时密码，登录后须先改密。
+
+请信任服务器运维人员。实例内邮箱凭据共用一个 `MASTER_KEY`，每个数据库只运行一个 `app` 进程。邮箱范围缓存留在进程内，命令行救援或启用应急保护时，PostgreSQL `LISTEN/NOTIFY` 通知应用断开受影响的实时会话连接。
+
+[团队与多用户](https://damail.app/zh/docs/teams/) · [单点登录与用户同步](https://damail.app/zh/docs/sso-scim/)
+
 ## 接入 AI Agent
+
+在多用户实例中，每位成员用自己的账户创建 API Key 或授权 OAuth。共享邮箱需逐个选定，Agent 的操作同时受凭证范围和当前委派权限限制。
 
 1. 在 DaMail 的「设置 → API Key」创建一个 Key。
 2. 选择它的权限（`read`、`organize`、`draft`、`send`、`automation`）和可访问的邮箱。
@@ -106,13 +133,15 @@ claude mcp add --transport http damail https://mail.example.com/mcp \
 
 完整文档（中文 / English）在 **[damail.app](https://damail.app/zh/docs/)**。
 
+Agent 可以先查阅[文档索引](https://damail.app/llms.txt)，也可下载[完整 Markdown 文档](https://damail.app/llms-full.txt)。
+
 | 分类 | 页面 |
 |---|---|
 | 开始 | [介绍](https://damail.app/zh/docs/) · [快速开始](https://damail.app/zh/docs/quick-start/) · [配置](https://damail.app/zh/docs/configuration/) · [代理设置](https://damail.app/zh/docs/proxies/) · [升级](https://damail.app/zh/docs/upgrade/) |
-| 使用 | [接入邮箱](https://damail.app/zh/docs/mailboxes/) · [收发邮件](https://damail.app/zh/docs/mail/) · [订阅管理](https://damail.app/zh/docs/subscriptions/) · [搜索语法](https://damail.app/zh/docs/search/) |
+| 使用 | [接入邮箱](https://damail.app/zh/docs/mailboxes/) · [团队与多用户](https://damail.app/zh/docs/teams/) · [单点登录与用户同步](https://damail.app/zh/docs/sso-scim/) · [收发邮件](https://damail.app/zh/docs/mail/) · [订阅管理](https://damail.app/zh/docs/subscriptions/) · [搜索语法](https://damail.app/zh/docs/search/) |
 | AI 功能 | [模型配置](https://damail.app/zh/docs/ai/models/) · [邮件分析](https://damail.app/zh/docs/ai/analysis/) · [分类与标签](https://damail.app/zh/docs/ai/labels/) · [AI 搜索](https://damail.app/zh/docs/ai/search/) · [AI 助手](https://damail.app/zh/docs/ai/assistant/) · [邮件翻译](https://damail.app/zh/docs/ai/translate/) · [用量与费用](https://damail.app/zh/docs/ai/usage/) |
 | 自动化 | [收信规则](https://damail.app/zh/docs/automation/rules/) · [通知渠道](https://damail.app/zh/docs/automation/notifications/) · [日报周报与统计](https://damail.app/zh/docs/automation/reports/) · [等回复与跟进提醒](https://damail.app/zh/docs/automation/follow-ups/) |
-| 接入 AI Agent | [接入 AI 助手](https://damail.app/zh/docs/assistants/) · [MCP](https://damail.app/zh/docs/mcp/) · [ChatGPT 与 OAuth](https://damail.app/zh/docs/oauth/) · [REST API](https://damail.app/zh/docs/rest-api/) |
+| 接入 AI Agent | [接入 AI 助手](https://damail.app/zh/docs/assistants/) · [MCP](https://damail.app/zh/docs/mcp/) · [ChatGPT 与 OAuth](https://damail.app/zh/docs/oauth/) · [REST API](https://damail.app/zh/docs/rest-api/) · [Agent 运维手册](https://damail.app/zh/docs/agent-operations/) |
 | 参与开发 | [本地开发](https://damail.app/zh/docs/development/) · [发布版本](https://damail.app/zh/docs/releasing/) |
 
 ## 工作原理

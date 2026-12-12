@@ -4,7 +4,7 @@
  * pipeline/followups 自有地址识别，以及 MCP 工具支持。
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { eq } from 'drizzle-orm';
 import { Browser, callTool, obtainTokens, PASSWORD, setup, type Env } from './helpers.js';
 
@@ -460,7 +460,7 @@ describe('pipeline 与 followups 将已配置别名视为自有地址', () => {
       date: threeDaysAgo,
     });
 
-    const waiting = await findWaiting({ accountIds: null });
+    const waiting = await findWaiting({ system: true as const });
     assert.ok(waiting.some((w) => w.threadId === sentViaAlias.threadId));
     assert.ok(!waiting.some((w) => w.threadId === sentToSelf.threadId));
   });

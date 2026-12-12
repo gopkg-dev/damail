@@ -2,7 +2,7 @@
  * AI 渠道并发上限和限流暂停（services/ai-limit.ts、trackAi）。不调用真实模型。
  */
 import assert from 'node:assert/strict';
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from './tenant-test.js';
 import { setup, type Env } from './helpers.js';
 
 let env: Env;

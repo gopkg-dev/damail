@@ -60,6 +60,6 @@ curl -s https://mail.example.com/.well-known/oauth-authorization-server
 
 ## Known limitations
 
-- DaMail is single-tenant today: every web user can see every mailbox. OAuth grants are scoped per user and mailbox, but there is no data isolation between DaMail users
+- OAuth grants are tied to the signed-in DaMail account and the selected mailboxes. All owned mailboxes covers only the signed-in member’s own mailboxes. Select [shared mailboxes](/docs/teams/#sharing-and-delegation) individually. Both the OAuth scopes and current mailbox grant must allow each operation.
 - Rate-limit counters live in memory, so this assumes a single instance
 - Client metadata documents are cached; changes can take up to an hour (restart to apply immediately)

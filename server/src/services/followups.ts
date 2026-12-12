@@ -1,12 +1,13 @@
 import { and, eq, inArray, lte, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { accounts, followUps, messages, type Address, type FollowUp } from '../db/schema.js';
+import { users, accounts, followUps, messages, type Address, type FollowUp } from '../db/schema.js';
 import { bus } from '../lib/events.js';
 import { ActionError } from './actions.js';
 import { ownAddresses } from './drafts.js';
-import { inScope, type Scope } from './mail.js';
+import type { Scope } from './mail.js';
 import { appUrl, emitEvent } from './notify.js';
 import { dateTimeFormat, L } from '../i18n/index.js';
+import { accountScopeSql, withUser } from './tenancy.js';
 
 /**
  * 等回复与跟进提醒。
@@ -49,21 +50,21 @@ export type WaitingRow = { threadId: string; latestId: number; lastDate: Date; w
 
 const brief = (f: Pick<FollowUp, 'id' | 'status' | 'dueAt'>): FollowUpBrief => ({ id: f.id, status: f.status, dueAt: f.dueAt?.toISOString() ?? null });
 
-async function selfAddresses() {
-  const rows = await db.select({ email: accounts.email, aliases: accounts.aliases }).from(accounts);
+async function selfAddresses(scope?: Scope) {
+  const rows = await db.select({ email: accounts.email, aliases: accounts.aliases }).from(accounts).where(accountScopeSql(sql`${accounts.id}`, scope));
   return [...new Set(rows.flatMap((r) => ownAddresses(r)))];
 }
 
 function scopeSql(scope: Scope, accountId?: number, alias = sql`m`) {
   const parts = [];
-  if (scope.accountIds) parts.push(scope.accountIds.length ? sql`AND ${alias}.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`);
+  if (!scope.system) parts.push(scope.accountIds.length ? sql`AND ${alias}.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`);
   if (accountId) parts.push(sql`AND ${alias}.account_id = ${accountId}`);
   return sql.join(parts, sql` `);
 }
 
 /** 等对方回复的会话，设了提醒且到期的排在最前，其余按等待时间从久到近 */
 export async function findWaiting(scope: Scope, accountId?: number): Promise<WaitingRow[]> {
-  const self = await selfAddresses();
+  const self = await selfAddresses(scope);
   if (!self.length) return [];
   const selfParam = sql.param(self);
   const latest = await db.execute<{
@@ -99,7 +100,7 @@ export async function findWaiting(scope: Scope, accountId?: number): Promise<Wai
   const fus = await db.execute<{ id: number; status: string; due_at: Date | null; thread_id: string; message_id: string; account_id: number }>(sql`
     SELECT DISTINCT ON (fu.id) fu.id, fu.status, fu.due_at, m.thread_id, fu.message_id, fu.account_id
     FROM follow_ups fu JOIN messages m ON m.account_id = fu.account_id AND m.message_id = fu.message_id
-    WHERE m.thread_id = ANY(${sql.param(mine.map((r) => r.thread_id))}::text[])
+    WHERE m.thread_id = ANY(${sql.param(mine.map((r) => r.thread_id))}::text[]) ${scopeSql(scope, accountId)}
   `);
   const fuOf = (r: (typeof mine)[number]) => {
     const list = fus.rows.filter((f) => f.thread_id === r.thread_id);
@@ -136,6 +137,7 @@ export async function findWaiting(scope: Scope, accountId?: number): Promise<Wai
     FROM messages r JOIN messages s ON s.account_id = r.account_id AND s.message_id = r.in_reply_to
     WHERE lower(r.from_address) = ANY(${sql.param(addrs)}::text[]) AND lower(s.from_address) = ANY(${selfParam}::text[])
       AND r.date > s.date AND r.date - s.date < make_interval(days => ${WINDOW_DAYS}) AND r.date > now() - interval '180 days'
+      ${scopeSql(scope, undefined, sql`r`)}
     GROUP BY 1
   `);
   const baseline = new Map(base.rows.map((b) => [b.addr, Number(b.med) * 1000]));
@@ -174,8 +176,8 @@ export async function followUpsFor(list: { accountId: number; messageId: string 
 }
 
 async function sentMessage(scope: Scope, id: number) {
-  const [m] = await db.select().from(messages).where(eq(messages.id, id));
-  if (!m || !inScope(scope, m.accountId)) throw new ActionError(L('邮件不存在', 'Message not found'), 404);
+  const [m] = await db.select().from(messages).where(and(eq(messages.id, id), accountScopeSql(sql`${messages.accountId}`, scope)));
+  if (!m) throw new ActionError(L('邮件不存在', 'Message not found'), 404);
   if (!m.messageId) throw new ActionError(L('这封邮件没有 Message-ID，无法跟踪回复', 'This message has no Message-ID, so replies cannot be tracked'));
   return m;
 }
@@ -251,12 +253,16 @@ const names = (to: Address[]) => {
 };
 
 async function tick() {
+  const members = await db.select({ id: users.id }).from(users).where(sql`${users.disabledAt} IS NULL`);
+  for (const u of members) await withUser(u.id, tickUser);
+}
+async function tickUser() {
   // 先结束已经收到回复的（自己账户及其发件别名发的不算回复）
   const self = await selfAddresses();
   const notSelfSql = self.length ? sql`AND NOT (lower(coalesce(m.from_address, '')) = ANY(${sql.param(self)}::text[]))` : sql``;
   const replied = await db.execute<{ account_id: number }>(sql`
     UPDATE follow_ups fu SET status = 'replied', replied_at = now(), updated_at = now()
-    WHERE fu.status IN ('open', 'due') AND EXISTS (
+    WHERE ${accountScopeSql(sql`fu.account_id`)} AND fu.status IN ('open', 'due') AND EXISTS (
       SELECT 1 FROM messages m
       WHERE m.account_id = fu.account_id
         AND (m.in_reply_to = fu.message_id OR m.references @> ARRAY[fu.message_id])
@@ -267,7 +273,7 @@ async function tick() {
   const due = await db
     .update(followUps)
     .set({ status: 'due', notifiedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(followUps.status, 'open'), lte(followUps.dueAt, new Date())))
+    .where(and(accountScopeSql(sql`${followUps.accountId}`), eq(followUps.status, 'open'), lte(followUps.dueAt, new Date())))
     .returning();
   for (const f of due) {
     const [m] = await db

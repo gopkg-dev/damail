@@ -341,19 +341,21 @@ export function McpOAuthSettingsPage() {
       {info.data ? (
         <SettingsPanel info={info.data} />
       ) : (
-        <Typography.Text type="secondary">{info.isPending ? t.openApi.loading : t.openApi.loadFailed}</Typography.Text>
+        <Typography.Text type="secondary">{info.isPending ? t.openApi.loading : info.error?.message ?? t.openApi.loadFailed}</Typography.Text>
       )}
     </SettingsPage>
   );
 }
 
 /** OAuth 授权：查看每个应用的权限和邮箱范围，随时撤销 */
-export function McpAuthorizationsPage() {
+export function McpAuthorizationsPage({ isAdmin }: { isAdmin: boolean }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
-  const info = useQuery({ queryKey: ['mcp-oauth'], queryFn: () => api<McpOAuthInfo>('/api/admin/mcp-oauth') });
+  const info = useQuery({ queryKey: ['mcp-oauth'], queryFn: () => api<McpOAuthInfo>('/api/admin/mcp-oauth'), enabled: isAdmin });
   const list = useQuery({ queryKey: ['mcp-authorizations'], queryFn: () => api<McpAuthorization[]>('/api/admin/mcp-authorizations') });
-  const label = (s: string) => info.data?.scopes.find((x) => x.name === s)?.label ?? s;
+  const label = (scope: string) => isAdmin
+    ? info.data?.scopes.find((x) => x.name === scope)?.label ?? scope
+    : t.openApi.scopeLabel[scope.replace(/^mail:/, '')] ?? scope;
 
   async function revoke(id: number) {
     try {
@@ -367,6 +369,7 @@ export function McpAuthorizationsPage() {
 
   return (
     <SettingsPage fill title={t.mcpOAuth.grantsTitle} description={t.mcpOAuth.grantsDesc}>
+      {list.isError && <Alert type="error" showIcon title={list.error.message} style={{ marginBottom: 12 }} />}
       <TableFill>
         {(y) => (
           <Table<McpAuthorization>

@@ -16,5 +16,13 @@ export async function runMigrations() {
   const candidates = [path.join(here, 'drizzle'), path.join(here, '../../drizzle')];
   const migrationsFolder = candidates.find((p) => existsSync(p));
   if (!migrationsFolder) throw new Error('找不到 drizzle 迁移目录');
-  await migrate(db, { migrationsFolder });
+  // CLI 和 HTTP 可能同时启动，迁移器读取版本和执行 DDL 之间需要串行化。
+  const client = await pool.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock(hashtext('damail:migrations'))");
+    await migrate(drizzle(client), { migrationsFolder });
+  } finally {
+    // 销毁专用连接，释放会话级咨询锁，即使迁移失败也不会把锁留在连接池。
+    client.release(true);
+  }
 }

@@ -97,6 +97,9 @@ export function OutboxPage() {
                       <Typography.Text type="secondary" ellipsis style={{ minWidth: 0, fontSize: 12 }}>
                         {d.fromAddress || d.accountEmail} → {recipients(d)}
                       </Typography.Text>
+                      {d.status === 'pending' && d.reviewedBy && <Tag color={d.reviewedRevision === d.revision ? 'green' : 'orange'}>
+                        {d.reviewedRevision === d.revision ? t.sharing.reviewed : t.sharing.changed}
+                      </Tag>}
                       <Tag style={{ flex: 'none', marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>{t.outbox.source[d.source] ?? d.source}</Tag>
                     </Flex>
                     {/* 点主题打开全文，审阅、修改都在里面 */}

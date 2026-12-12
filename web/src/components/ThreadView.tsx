@@ -34,7 +34,8 @@ import {
 import { t } from '../i18n';
 import { folderLabel, formatAddress, formatSize, fromNow, fullDate, shortDate } from '../lib/format';
 import { FileIcon } from '../lib/fileIcon';
-import { useFolders } from '../hooks/data';
+import { ReplyClaim } from './MailboxSharing';
+import { useAccounts, useFolders } from '../hooks/data';
 import { AddressPopover, PlaceLink } from './AddressPopover';
 import { SenderAvatar } from './SenderAvatar';
 import { useCompose } from './Compose';
@@ -100,6 +101,8 @@ function MessageCard({
   const tr = useMessageTranslation(message);
   const reanalyze = useReanalyze(message.id, message.insight?.createdAt);
   const folders = useFolders();
+  const account = useAccounts().data?.find(a => a.id === message.accountId);
+  const permissions = account?.permissions;
   const folderId = folders.data?.find((f) => f.accountId === message.accountId && f.path === message.folder)?.id;
 
   return (
@@ -181,8 +184,9 @@ function MessageCard({
                           : t.reader.showOriginal}
                   </Button>
                 </span>
-                {isOwnMessage(message) && message.messageId && <FollowUpControl message={message} />}
-                {!isOwnMessage(message) && message.unsubscribe && (
+                <ReplyClaim message={message} account={account} />
+                {(!permissions || permissions.includes('organize')) && isOwnMessage(message) && message.messageId && <FollowUpControl message={message} />}
+                {(!permissions || permissions.includes('send')) && !isOwnMessage(message) && message.unsubscribe && (
                   <UnsubscribeButton
                     target={{
                       messageId: message.id,
@@ -206,9 +210,9 @@ function MessageCard({
       {expanded && (
         <div className="message-content">
           {message.truncated && <Alert type="warning" showIcon icon={<WarningOutlined />} title={t.reader.truncated} style={{ marginBottom: 8 }} />}
-          <MessageLabels messageId={message.id} threadId={message.threadId} labels={message.labels ?? []} />
+          {(!permissions || permissions.includes('organize')) && <MessageLabels messageId={message.id} threadId={message.threadId} labels={message.labels ?? []} />}
           {message.security && <SecurityBanner security={message.security} />}
-          {message.insight && <InsightCard insight={message.insight} linkable reanalyze={reanalyze} needsReplyAction={needsReplyAction} />}
+          {message.insight && <InsightCard insight={message.insight} linkable reanalyze={permissions ? undefined : reanalyze} needsReplyAction={!permissions || permissions.includes('organize') ? needsReplyAction : undefined} />}
           {tr.showing ? (
             <TranslationView
               message={message}
@@ -240,7 +244,7 @@ function MessageCard({
               ))}
             </Flex>
           )}
-          <Flex gap={8} wrap style={{ marginTop: 16 }}>
+          {(!permissions || permissions.includes('draft')) && <Flex gap={8} wrap style={{ marginTop: 16 }}>
             <Button icon={<RollbackOutlined />} onClick={() => onCompose('reply')}>
               {t.reader.reply}
             </Button>
@@ -252,7 +256,7 @@ function MessageCard({
             <Button icon={<ShareAltOutlined />} onClick={() => onCompose('forward')}>
               {t.reader.forward}
             </Button>
-          </Flex>
+          </Flex>}
         </div>
       )}
     </section>
@@ -322,17 +326,19 @@ export function ThreadView({
   const closeMsgMenu = useCallback(() => setMsgMenu(null), []);
 
   // 打开会话时把未读邮件标为已读（每个会话只自动标一次，之后手动标未读不会被立刻改回）
+  const accounts = useAccounts().data;
+  const canOrganize = (id: number) => accounts?.some(a => a.id === id && (!a.permissions || a.permissions.includes('organize')));
   const markedRead = useRef(false);
   useEffect(() => {
-    const unread = (query.data?.messages ?? []).filter((m) => !m.seen).map((m) => m.id);
-    if (markedRead.current || !query.data) return;
+    const unread = (query.data?.messages ?? []).filter((m) => !m.seen && canOrganize(m.accountId)).map((m) => m.id);
+    if (markedRead.current || !query.data || !accounts) return;
     markedRead.current = true;
-    const copies = merged ? (query.data.copyThreadIds ?? []) : [];
+    const copies = merged && accounts.every(a => canOrganize(a.id)) ? (query.data.copyThreadIds ?? []) : [];
     if (!unread.length && !copies.length) return;
     Promise.all([unread.length && batchAction(unread, 'read'), copies.length && threadBatchAction(copies, 'read')])
       .then(() => qc.invalidateQueries({ queryKey: ['threads'] }))
       .catch((e: Error) => message.warning(t.reader.markReadFailed(e.message)));
-  }, [query.data, qc, message, merged]);
+  }, [query.data, qc, message, merged, accounts]);
 
   // done：成功后提示并离开这个会话（onDone）；返回是否成功
   const act = async (action: BatchAction, ids: number[], done?: string) => {
@@ -396,7 +402,7 @@ export function ThreadView({
       </Flex>
     );
   }
-  if (!query.data) {
+  if (!query.data || query.isError) {
     return (
       <Flex align="center" justify="center" style={{ height: '100%' }}>
         <Empty description={t.reader.notFound} />
@@ -448,6 +454,7 @@ export function ThreadView({
               {t.reader.messageCount(messages.length)}
             </Typography.Text>
           )}
+          {messages.every(m => canOrganize(m.accountId)) && <>
           {junkIds.length > 0 && (
             <Tooltip title={t.reader.moveToInbox}>
               <Button type="text" icon={<InboxOutlined />} loading={acting === 'inbox'} onClick={() => act('inbox', junkIds, t.reader.movedToInbox)} />
@@ -478,6 +485,7 @@ export function ThreadView({
               onClick={() => (starred ? act('unstar', starredIds) : act('star', [last.id]))}
             />
           </Tooltip>
+          </>}
           <Tooltip title={t.reader.downloadEml}>
             <Button type="text" icon={<DownloadOutlined />} href={`/api/v1/messages/${last.id}/raw`} />
           </Tooltip>

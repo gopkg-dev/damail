@@ -52,13 +52,21 @@ export class PgAdapter implements Adapter {
       uid: payload.uid ?? null,
       expiresAt,
     };
-    await db
-      .insert(oauthPayloads)
-      .values(values)
-      .onConflictDoUpdate({
+    const save = (client: Pick<typeof db, 'insert'>) => client.insert(oauthPayloads).values(values).onConflictDoUpdate({
         target: [oauthPayloads.model, oauthPayloads.idHash],
         set: { payload: values.payload, grantId: values.grantId, uid: values.uid, expiresAt },
       });
+    if (!SECRET_MODELS.has(this.model) || !values.grantId) {
+      await save(db);
+      return;
+    }
+    // 与授权吊销使用同一行锁，重设密码时正在兑换的凭证不会在事务提交后写回。
+    await db.transaction(async (tx) => {
+      const active = await tx.execute(sql`SELECT 1 FROM mcp_authorizations
+        WHERE grant_id = ${values.grantId} AND revoked_at IS NULL FOR UPDATE`);
+      if (!active.rows.length) throw new errors.InvalidGrant('grant revoked');
+      await save(tx);
+    });
   }
 
   private async load(where: ReturnType<PgAdapter['key']>, id?: string) {

@@ -1,9 +1,9 @@
 import { and, desc, eq, lt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { actorOf, requireAuth, requireScope, requireSession, type AppEnv } from '../auth/index.js';
+import { actorOf, requireAdmin, requireAuth, requireScope, requireSession, type AppEnv } from '../auth/index.js';
 import { db } from '../db/index.js';
-import { aiRequests, channels, jobs, rules, type Channel } from '../db/schema.js';
+import { aiRequests, channels, jobs, rules, users, type Channel } from '../db/schema.js';
 import { L, t } from '../i18n/index.js';
 import { audit } from '../lib/audit.js';
 import { ActionError } from '../services/actions.js';
@@ -29,6 +29,7 @@ import { recostAiRequests, referencePrices } from '../services/ai-prices.js';
 import { AI_PURPOSES, AI_STATS_RANGES, getAiStats, listAiRequests, type AiStatsRange } from '../services/ai-usage.js';
 import { addIgnored, listContacts, listIgnored, removeIgnored, setContactAlias } from '../services/contacts.js';
 import {
+  BREAK_GLASS_LOGIN,
   CHANNEL_TYPES,
   EVENT_NAMES,
   eventLabels,
@@ -40,6 +41,7 @@ import {
 } from '../services/notify.js';
 import { analysisStatus, backfillInsights } from '../services/pipeline.js';
 import { assertRuleScope, createRule, deleteRule, getVisibleRule, listRules, ruleInput, ruleVisible, testRule, updateRule } from '../services/rules.js';
+import { currentUserId } from '../services/tenancy.js';
 
 const price = z.number().min(0).max(100_000);
 
@@ -176,14 +178,14 @@ function mergeConfig(ch: Channel, input: Record<string, unknown>) {
 /** 模型配置和通知渠道里有密钥，只允许网页登录态管理 */
 export const automationAdminRoutes = new Hono<AppEnv>()
   .use(requireSession())
-  .get('/ai', async (c) =>
+  .get('/ai', requireAdmin(), async (c) =>
     c.json({
       ...publicAiSettings(await getAiSettings()),
       categories: CATEGORIES,
       categoryLabels: Object.fromEntries(CATEGORIES.map((k) => [k, categoryLabel(k)])),
     }),
   )
-  .put('/ai', async (c) => {
+  .put('/ai', requireAdmin(), async (c) => {
     const body = aiInput.parse(await c.req.json());
     const ids = body.channels.map((ch) => ch.id);
     if (new Set(ids).size !== ids.length) throw new ActionError(L('渠道 id 重复', 'Duplicate channel id'), 400);
@@ -208,7 +210,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     });
     return c.json(pub);
   })
-  .post('/ai/test', async (c) => {
+  .post('/ai/test', requireAdmin(), async (c) => {
     // 允许用表单里尚未保存的渠道测试
     const body = z
       .object({
@@ -239,8 +241,8 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     }
   })
   // 各渠道的并发和限流状态（内存里的，重启后清零）
-  .get('/ai/channels/status', (c) => c.json(aiChannelStatus()))
-  .post('/ai/models/sync', async (c) => {
+  .get('/ai/channels/status', requireAdmin(), (c) => c.json(aiChannelStatus()))
+  .post('/ai/models/sync', requireAdmin(), async (c) => {
     // 用表单里的连接信息拉取上游模型列表，只返回不保存，由页面决定保留哪些
     const ch = await draftChannel(z.object({ channel: aiChannelInput }).parse(await c.req.json()).channel);
     if (ch.provider === 'anthropic' && !ch.apiKey) throw new ActionError(L('请先填写 API Key', 'Enter the API key first'), 400);
@@ -250,7 +252,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       throw new ActionError((err as Error).message, 400);
     }
   })
-  .get('/ai/requests', async (c) => {
+  .get('/ai/requests', requireAdmin(), async (c) => {
     const q = z
       .object({
         page: z.coerce.number().int().min(1).default(1),
@@ -266,15 +268,20 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       db.selectDistinct({ model: aiRequests.model }).from(aiRequests).orderBy(aiRequests.model),
       channelNames(),
     ]);
-    const items = list.items.map((r) => ({ ...r, channelName: (r.channelId && names.get(r.channelId)) || r.channelName }));
+    // 上游错误消息可能回显请求内容。管理员只查看自己请求的错误详情。
+    const items = list.items.map(({ userId, ...r }) => ({
+      ...r,
+      error: userId === c.var.auth.userId ? r.error : null,
+      channelName: (r.channelId && names.get(r.channelId)) || r.channelName,
+    }));
     return c.json({ ...list, items, models: models.map((m) => m.model) });
   })
-  .post('/ai/requests/recost', async (c) => {
+  .post('/ai/requests/recost', requireAdmin(), async (c) => {
     const updated = await recostAiRequests();
     audit(actorOf(c.var.auth), 'settings.ai.recost', { detail: { updated } });
     return c.json({ updated });
   })
-  .post('/ai/prices/reference', async (c) => {
+  .post('/ai/prices/reference', requireAdmin(), async (c) => {
     const { models } = z.object({ models: z.array(z.string().trim().min(1).max(200)).max(2000) }).parse(await c.req.json());
     try {
       return c.json(await referencePrices(models));
@@ -282,7 +289,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       throw new ActionError((err as Error).message, 400);
     }
   })
-  .get('/ai/stats', async (c) => {
+  .get('/ai/stats', requireAdmin(), async (c) => {
     const days = Number(c.req.query('days') ?? 7);
     if (!AI_STATS_RANGES.includes(days as AiStatsRange)) throw new ActionError(L('days 只能是 1 / 7 / 30 / 90', 'days must be 1 / 7 / 30 / 90'), 400);
     const [stats, names] = await Promise.all([getAiStats(days as AiStatsRange), channelNames()]);
@@ -292,24 +299,28 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     const { limit, accountIds } = z
       .object({ limit: z.number().int().min(1).max(1000).default(100), accountIds: z.array(z.number().int()).optional() })
       .parse(await c.req.json().catch(() => ({})));
+    if (accountIds?.some((id) => !c.var.auth.scope.accountIds?.includes(id))) return c.json({ error: 'invalid_account_ids' }, 400);
     const cfg = await getAiConfig();
     if (!cfg.enabled || !cfg.apiKey) throw new ActionError(L('请先启用 AI 并保存 API Key', 'Enable AI and save an API key first'), 400);
     return c.json(await backfillInsights(limit, accountIds));
   })
   .get('/ai/analysis', async (c) => {
     const s = await getAiSettings();
-    const def = s.channels.find((ch) => ch.id === s.channelId);
+    const def = s.channels.find((ch) => ch.id === s.channelId) ?? s.channels[0];
+    const endpoint = def?.baseUrl || (def?.provider === 'anthropic' ? 'https://api.anthropic.com' : '');
+    const hostname = URL.canParse(endpoint) ? new URL(endpoint).hostname : null;
     return c.json({
       enabled: s.analysisEnabled,
       accountIds: s.accountIds,
       // 分析用的是默认模型，页面上显示并提示去哪里改
-      ai: { enabled: s.enabled, hasApiKey: Boolean(def?.apiKey), model: s.model, channelName: def?.name ?? null },
+      ai: { enabled: s.enabled, hasApiKey: Boolean(def?.apiKey), model: s.model, channelName: def?.name ?? null, provider: def?.provider ?? null, hostname },
       ...(await analysisStatus()),
     });
   })
   .put('/ai/analysis', async (c) => {
     const body = analysisInput.parse(await c.req.json());
-    const saved = await saveAnalysisSettings({ analysisEnabled: body.enabled, accountIds: body.accountIds?.length ? body.accountIds : null });
+    if (body.accountIds?.some((id) => !c.var.auth.scope.accountIds?.includes(id))) return c.json({ error: 'invalid_account_ids' }, 400);
+    const saved = await saveAnalysisSettings({ analysisEnabled: body.enabled, accountIds: body.accountIds ?? null });
     audit(actorOf(c.var.auth), 'settings.ai_analysis', { detail: { enabled: saved.analysisEnabled, accountIds: saved.accountIds } });
     return c.json({ enabled: saved.analysisEnabled, accountIds: saved.accountIds });
   })
@@ -349,21 +360,27 @@ export const automationAdminRoutes = new Hono<AppEnv>()
   })
 
   .get('/channels', async (c) => {
-    const rows = await db.select().from(channels).orderBy(channels.id);
-    return c.json({ items: rows.map(publicChannel), events: eventLabels(), types: CHANNEL_TYPES });
+    const rows = await db.select().from(channels).where(eq(channels.userId, currentUserId())).orderBy(channels.id);
+    const events: Record<string, string> = eventLabels();
+    if (await db.$count(users) < 2) {
+      delete events['account.transfer'];
+      delete events['security.account'];
+    }
+    if (c.var.auth.role !== 'admin') delete events[BREAK_GLASS_LOGIN];
+    return c.json({ items: rows.map(publicChannel), events, types: CHANNEL_TYPES });
   })
   .post('/channels', async (c) => {
     const data = channelInput.parse(await c.req.json());
     const cfg = parseChannelConfig(data.type, data.config);
     const [row] = await db
       .insert(channels)
-      .values({ name: data.name, type: data.type, configEnc: encryptChannelConfig(cfg), events: data.events, enabled: data.enabled })
+      .values({ userId: currentUserId(), name: data.name, type: data.type, configEnc: encryptChannelConfig(cfg), events: data.events, enabled: data.enabled })
       .returning();
     audit(actorOf(c.var.auth), 'channel.create', { target: `channel:${row!.id}` });
     return c.json(publicChannel(row!), 201);
   })
   .patch('/channels/:id', async (c) => {
-    const ch = await db.query.channels.findFirst({ where: eq(channels.id, Number(c.req.param('id'))) });
+    const ch = await db.query.channels.findFirst({ where: and(eq(channels.id, Number(c.req.param('id'))), eq(channels.userId, currentUserId())) });
     if (!ch) return c.json({ error: L('渠道不存在', 'Channel not found') }, 404);
     const data = channelInput.partial().parse(await c.req.json());
     const patch: Partial<typeof channels.$inferInsert> = {};
@@ -371,20 +388,22 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     if (data.events !== undefined) patch.events = data.events;
     if (data.enabled !== undefined) patch.enabled = data.enabled;
     if (data.config) patch.configEnc = encryptChannelConfig(parseChannelConfig(ch.type, mergeConfig(ch, data.config)));
-    const [row] = await db.update(channels).set(patch).where(eq(channels.id, ch.id)).returning();
+    const [row] = await db.update(channels).set(patch).where(and(eq(channels.id, ch.id), eq(channels.userId, currentUserId()))).returning();
     audit(actorOf(c.var.auth), 'channel.update', { target: `channel:${ch.id}` });
     return c.json(publicChannel(row!));
   })
   .delete('/channels/:id', async (c) => {
     const id = Number(c.req.param('id'));
-    await db.delete(channels).where(eq(channels.id, id));
+    const removed = await db.delete(channels).where(and(eq(channels.id, id), eq(channels.userId, currentUserId()))).returning({ id: channels.id });
+    if (!removed.length) return c.json({ error: 'not found' }, 404);
     audit(actorOf(c.var.auth), 'channel.delete', { target: `channel:${id}` });
     return c.json({ ok: true });
   })
   .post('/channels/test', async (c) => {
     // 测试未保存的配置；编辑已有渠道时被遮盖的字段沿用原值
     const body = await c.req.json();
-    const existing = body.id ? await db.query.channels.findFirst({ where: eq(channels.id, Number(body.id)) }) : undefined;
+    const existing = body.id ? await db.query.channels.findFirst({ where: and(eq(channels.id, Number(body.id)), eq(channels.userId, currentUserId())) }) : undefined;
+    if (body.id && !existing) return c.json({ error: 'not found' }, 404);
     const type = existing?.type ?? String(body.type);
     const cfg = parseChannelConfig(type, existing && body.config ? mergeConfig(existing, body.config) : (body.config ?? {}));
     const ch = {
@@ -408,6 +427,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     }
   })
   .get('/channels/:id/deliveries', async (c) => {
+    if (!await db.query.channels.findFirst({ where: and(eq(channels.id, Number(c.req.param('id'))), eq(channels.userId, currentUserId())) })) return c.json({ error: 'not found' }, 404);
     const rows = await db
       .select({
         id: jobs.id,
@@ -420,7 +440,10 @@ export const automationAdminRoutes = new Hono<AppEnv>()
         title: sql<string>`${jobs.payload}->'notice'->>'title'`,
       })
       .from(jobs)
-      .where(sql`${jobs.type} = 'notify' AND (${jobs.payload}->>'channelId')::int = ${Number(c.req.param('id'))}`)
+      .where(and(
+        sql`${jobs.type} = 'notify' AND (${jobs.payload}->>'channelId')::int = ${Number(c.req.param('id'))}`,
+        c.var.auth.role === 'admin' ? undefined : sql`${jobs.payload}->'notice'->>'event' IS DISTINCT FROM ${BREAK_GLASS_LOGIN}`,
+      ))
       .orderBy(desc(jobs.id))
       .limit(30);
     return c.json(rows);
@@ -436,7 +459,8 @@ export const automationAdminRoutes = new Hono<AppEnv>()
         limit: z.coerce.number().int().min(1).max(200).default(50),
       })
       .parse(c.req.query());
-    const conds = [eq(jobs.type, 'notify')];
+    const conds = [eq(jobs.type, 'notify'), sql`(${jobs.payload}->>'userId')::int = ${currentUserId()}`];
+    if (c.var.auth.role !== 'admin') conds.push(sql`${jobs.payload}->'notice'->>'event' IS DISTINCT FROM ${BREAK_GLASS_LOGIN}`);
     if (q.channelId !== undefined) conds.push(sql`(${jobs.payload}->>'channelId')::int = ${q.channelId}`);
     if (q.status !== undefined) conds.push(eq(jobs.status, q.status));
     if (q.event !== undefined) conds.push(sql`${jobs.payload}->'notice'->>'event' = ${q.event}`);
@@ -482,13 +506,12 @@ export const rulesRoutes = new Hono<AppEnv>()
   .post('/reorder', async (c) => {
     const { ids } = z.object({ ids: z.array(z.number().int()) }).parse(await c.req.json());
     const visible = new Set((await listRules()).filter((r) => ruleVisible(c.var.auth.scope, r)).map((r) => r.id));
+    if (ids.some((id) => !visible.has(id))) throw new ActionError('not found', 404);
     await db.transaction(async (tx) => {
-      for (const [i, id] of ids.entries())
-        if (visible.has(id))
-          await tx
-            .update(rules)
-            .set({ position: i + 1 })
-            .where(eq(rules.id, id));
+      for (const [i, id] of ids.entries()) {
+        const updated = await tx.update(rules).set({ position: i + 1 }).where(and(eq(rules.id, id), eq(rules.userId, c.var.auth.userId)));
+        if (!updated.rowCount) throw new ActionError('not found', 404);
+      }
     });
     return c.json((await listRules()).filter((r) => ruleVisible(c.var.auth.scope, r)));
   })
@@ -510,6 +533,6 @@ export const rulesRoutes = new Hono<AppEnv>()
 
 /** 给 Agent / 规则编辑器用的渠道列表，不含任何配置 */
 export const channelListRoutes = new Hono<AppEnv>().use(requireAuth('read'), requireScope('automation')).get('/', async (c) => {
-  const rows = await db.select({ id: channels.id, name: channels.name, type: channels.type, enabled: channels.enabled }).from(channels).orderBy(channels.id);
+  const rows = await db.select({ id: channels.id, name: channels.name, type: channels.type, enabled: channels.enabled }).from(channels).where(eq(channels.userId, currentUserId())).orderBy(channels.id);
   return c.json(rows);
 });

@@ -674,7 +674,8 @@ export function AiSettingsPage() {
 
   if (oldTab === 'requests' || oldTab === 'stats') return <Navigate to={`/ai/${oldTab}`} replace />;
   if (settings.isPending) return <Spin style={{ margin: 48 }} />;
-  const s = settings.data!;
+  if (!settings.data) return <Alert type="error" showIcon title={settings.error?.message ?? t.common.operationFailed} style={{ margin: 24 }} />;
+  const s = settings.data;
 
   const keyStatus = (ch: ChannelDraft) => {
     if (ch.apiKey === '') return <Typography.Text type="warning">{t.aiSettings.willClear}</Typography.Text>;

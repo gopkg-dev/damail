@@ -70,7 +70,7 @@ function candidates(domain: string) {
   return brand === domain ? [domain] : [brand, domain];
 }
 
-const fileOf = (domain: string, ext: string) => path.join(CACHE_DIR, `${createHash('sha256').update(domain).digest('hex').slice(0, 32)}.${ext}`);
+const userCacheDir = (userId: number) => path.join(CACHE_DIR, String(userId));
 
 async function fresh(file: string, ttl: number) {
   try {
@@ -104,10 +104,12 @@ async function fetchIcon(domain: string): Promise<{ type: string; body: Buffer }
 
 const inflight = new Map<string, Promise<{ type: string; body: Buffer } | null>>();
 
-async function load(domain: string) {
-  const img = fileOf(domain, 'img');
-  const meta = fileOf(domain, 'type');
-  const miss = fileOf(domain, 'miss');
+async function load(userId: number, domain: string) {
+  const dir = userCacheDir(userId);
+  const key = createHash('sha256').update(domain).digest('hex').slice(0, 32);
+  const img = path.join(dir, `${key}.img`);
+  const meta = path.join(dir, `${key}.type`);
+  const miss = path.join(dir, `${key}.miss`);
   if (await fresh(img, CACHE_TTL)) {
     try {
       const [body, type] = await Promise.all([readFile(img), readFile(meta, 'utf8')]);
@@ -118,7 +120,7 @@ async function load(domain: string) {
   }
   if (await fresh(miss, MISSING_TTL)) return null;
 
-  await mkdir(CACHE_DIR, { recursive: true });
+  await mkdir(dir, { recursive: true });
   let failed: unknown = null;
   for (const d of candidates(domain)) {
     try {
@@ -137,12 +139,18 @@ async function load(domain: string) {
   return null;
 }
 
-/** 返回发件域名的图标；没有图标返回 null，取图失败抛错 */
-export function senderIcon(domain: string) {
-  let p = inflight.get(domain);
+/** 头像来自公开服务，缓存按用户隔离，避免缓存命中暴露其他用户近期接触的域名。 */
+export function senderIcon(userId: number, domain: string) {
+  const key = `${userId}:${domain}`;
+  let p = inflight.get(key);
   if (!p) {
-    p = load(domain).finally(() => inflight.delete(domain));
-    inflight.set(domain, p);
+    p = load(userId, domain).finally(() => inflight.delete(key));
+    inflight.set(key, p);
   }
   return p;
+}
+
+export async function removeSenderIcons(userId: number) {
+  await Promise.allSettled([...inflight].filter(([key]) => key.startsWith(`${userId}:`)).map(([, load]) => load));
+  await rm(userCacheDir(userId), { recursive: true, force: true });
 }

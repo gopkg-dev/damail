@@ -21,6 +21,8 @@ import { App, theme, type MenuProps } from 'antd';
 import { useNavigate } from 'react-router';
 import type { BatchAction, MessageDetail } from '../api';
 import { t } from '../i18n';
+import { useAccounts } from '../hooks/data';
+import { menuActionAllowed } from '../lib/mailboxPermissions';
 import { useCompose } from './Compose';
 import { ContextMenu } from './ContextMenu';
 
@@ -54,6 +56,7 @@ export function MessageContextMenu({
   const { token } = theme.useToken();
   const { message } = App.useApp();
   const compose = useCompose();
+  const accounts = useAccounts().data;
   const navigate = useNavigate();
   if (!target) return null;
   const m = target.message;
@@ -137,5 +140,6 @@ export function MessageContextMenu({
       );
   };
 
-  return <ContextMenu x={target.x} y={target.y} items={items} onClick={onClick} onClose={onClose} />;
+  const visible = items.filter(item => menuActionAllowed(String(item?.key), accounts, [m.accountId]));
+  return <ContextMenu x={target.x} y={target.y} items={visible} onClick={onClick} onClose={onClose} />;
 }

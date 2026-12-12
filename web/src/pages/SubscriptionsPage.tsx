@@ -6,6 +6,7 @@ import { api, type SubscriptionFilter, type SubscriptionPage, type SubscriptionR
 import { SenderAvatar } from '../components/SenderAvatar';
 import { TableFill } from '../components/TableFill';
 import { DEFAULT_PAGE_SIZE, Paging } from '../components/Paging';
+import { permits } from '../lib/mailboxPermissions';
 import { UnsubscribeButton, unsubscribeMethod } from '../components/Unsubscribe';
 import { useAccounts } from '../hooks/data';
 import { fromNow, fullDate } from '../lib/format';
@@ -202,10 +203,10 @@ export function SubscriptionsPage() {
                 fixed: 'right',
                 render: (_, r) => (
                   <span onClick={(e) => e.stopPropagation()}>
-                    <UnsubscribeButton
+                    {permits(accounts.data?.find(a => a.id === r.accountId), 'send') && <UnsubscribeButton
                       target={{ messageId: r.latestMessageId, method: r.method, url: r.url, fromBody: r.fromBody, sender: r.name }}
                       unsubscribed={r.unsubscribed}
-                    />
+                    />}
                   </span>
                 ),
               },

@@ -20,6 +20,8 @@ import labels from './labels';
 import layout from './layout';
 import mail from './mail';
 import mcpOAuth from './mcpOAuth';
+import members from './members';
+import sso from './sso';
 import oauthApps from './oauthApps';
 import openApi from './openApi';
 import outbox from './outbox';
@@ -30,6 +32,8 @@ import proxies from './proxies';
 import reader from './reader';
 import reports from './reports';
 import rules from './rules';
+import sharing from './sharing';
+import securityEvents from './securityEvents';
 import security from './security';
 import threads from './threads';
 import unsubscribe from './unsubscribe';
@@ -58,6 +62,8 @@ const NAMESPACES = {
   layout,
   mail,
   mcpOAuth,
+  members,
+  sso,
   oauthApps,
   openApi,
   outbox,
@@ -68,6 +74,8 @@ const NAMESPACES = {
   reader,
   reports,
   rules,
+  sharing,
+  securityEvents,
   security,
   threads,
   unsubscribe,

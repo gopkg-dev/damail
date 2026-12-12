@@ -7,6 +7,7 @@ import { colorFor } from '../lib/format';
 import { t } from '../i18n';
 
 export type AccountScopeProps = {
+  includeShared?: boolean;
   /** null / undefined 表示全部邮箱，数组表示指定邮箱（空数组 = 选了「指定」但还没勾，配合 accountScopeRule 拦下） */
   value?: number[] | null;
   onChange?: (value: number[] | null) => void;
@@ -27,7 +28,7 @@ const fmt = (n: number) => n.toLocaleString('zh-CN');
  * 邮箱范围选择：「全部邮箱 / 指定邮箱」切换，指定时用卡片勾选账户。
  * 可以直接放进 Form.Item 当受控组件用，搭配 accountScopeRule 校验。
  */
-export function AccountScope({ value, onChange, disabled, columns = 2, maxRows = 4, showCount = false, count }: AccountScopeProps) {
+export function AccountScope({ includeShared, value, onChange, disabled, columns = 2, maxRows = 4, showCount = false, count }: AccountScopeProps) {
   const accounts = useAccounts();
   const some = Array.isArray(value);
   const picked = value ?? [];
@@ -39,15 +40,16 @@ export function AccountScope({ value, onChange, disabled, columns = 2, maxRows =
         onChange={(v) => onChange?.(v === 'some' ? [] : null)}
         disabled={disabled}
         options={[
-          { value: 'all', label: t.accounts.allAccounts },
+          { value: 'all', label: includeShared ? t.sharing.owned : t.accounts.allAccounts },
           { value: 'some', label: t.accounts.someAccounts },
         ]}
         style={{ alignSelf: 'flex-start' }}
       />
+      {includeShared && <Typography.Text type="secondary">{t.sharing.keyHint}</Typography.Text>}
       {some && (
         <Checkbox.Group value={picked} onChange={(v) => onChange?.(v as number[])} disabled={disabled} style={{ display: 'block' }}>
           <div className="account-scope" style={{ '--account-scope-columns': columns, '--account-scope-rows': maxRows } as CSSProperties}>
-            {accounts.data?.map((a) => (
+            {accounts.data?.filter(a => includeShared || !a.permissions).map((a) => (
               <label key={a.id} className={`account-scope-item${picked.includes(a.id) ? ' is-checked' : ''}`}>
                 <Checkbox value={a.id} />
                 <Avatar size={24} style={{ background: a.color ?? colorFor(a.id), fontSize: 12, flex: 'none' }}>
@@ -55,7 +57,7 @@ export function AccountScope({ value, onChange, disabled, columns = 2, maxRows =
                 </Avatar>
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <Typography.Text ellipsis style={{ display: 'block' }}>
-                    {a.name}
+                    {a.permissions && `${t.sharing.shared} · `}{a.name}
                   </Typography.Text>
                   <Typography.Text type="secondary" ellipsis style={{ display: 'block', fontSize: 12 }}>
                     {a.email}
