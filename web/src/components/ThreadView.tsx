@@ -260,7 +260,7 @@ function MessageCard({
 }
 
 /** 会话里尚未发出的草稿 / 待审批邮件 */
-function ThreadDrafts({ threadId }: { threadId: string }) {
+function ThreadDrafts({ threadId, messageId }: { threadId: string; messageId?: number }) {
   const compose = useCompose();
   const drafts = useQuery({
     queryKey: ['drafts', 'thread', threadId],
@@ -269,7 +269,7 @@ function ThreadDrafts({ threadId }: { threadId: string }) {
   if (!drafts.data?.length) return null;
   return (
     <>
-      {drafts.data.map((d) => (
+      {drafts.data.filter((d) => !messageId || d.sourceMessageId === messageId).map((d) => (
         <Card key={d.id} size="small" style={{ marginBottom: 12, borderStyle: 'dashed' }}>
           <Flex align="center" gap={8}>
             <Tag color={DRAFT_STATUS_COLOR[d.status]}>{t.reader.draftStatus[d.status] ?? d.status}</Tag>
@@ -295,12 +295,14 @@ const COPY_ACTIONS = new Set<BatchAction>(['read', 'unread', 'star', 'unstar', '
 
 export function ThreadView({
   threadId,
+  messageId,
   inTrash,
   merged,
   onBack,
   onDone,
 }: {
   threadId: string;
+  messageId?: number;
   inTrash?: boolean;
   // 全部邮箱视图：列表里同一封邮件的几个邮箱副本合成了一条
   merged?: boolean;
@@ -312,8 +314,13 @@ export function ThreadView({
   const qc = useQueryClient();
   const compose = useCompose();
   const query = useQuery({
-    queryKey: ['thread', threadId],
-    queryFn: () => api<Thread>(`/api/v1/threads/${encodeURIComponent(threadId)}`),
+    queryKey: messageId ? ['thread', threadId, messageId] : ['thread', threadId],
+    queryFn: async (): Promise<Thread> => {
+      if (!messageId) return api<Thread>(`/api/v1/threads/${encodeURIComponent(threadId)}`);
+      // 逐封阅读只请求所选邮件，自动已读、删除、星标都只作用于这一封。
+      const m = await api<MessageDetail>(`/api/v1/messages/${messageId}`);
+      return { threadId: m.threadId, subject: m.subject, messages: [m] };
+    },
   });
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [acting, setActing] = useState<string | null>(null);
@@ -506,7 +513,7 @@ export function ThreadView({
             }
           />
         ))}
-        <ThreadDrafts threadId={threadId} />
+        <ThreadDrafts threadId={query.data.threadId} messageId={messageId} />
       </div>
       <MessageContextMenu
         target={msgMenu}

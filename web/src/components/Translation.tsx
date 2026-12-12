@@ -19,9 +19,11 @@ export function useMessageTranslation(message: MessageDetail) {
     setLoading(true);
     try {
       const result = await api<Translation>(`/api/v1/messages/${message.id}/translate`, { method: 'POST', body: { force } });
-      qc.setQueryData<{ messages: MessageDetail[] }>(['thread', message.threadId], (old) =>
-        old ? { ...old, messages: old.messages.map((m) => (m.id === message.id ? { ...m, translation: result } : m)) } : old,
-      );
+      for (const key of [['thread', message.threadId], ['thread', message.threadId, message.id]]) {
+        qc.setQueryData<{ messages: MessageDetail[] }>(key, (old) =>
+          old ? { ...old, messages: old.messages.map((m) => (m.id === message.id ? { ...m, translation: result } : m)) } : old,
+        );
+      }
       setShowOriginal(false);
     } catch (e) {
       toast.error((e as Error).message);

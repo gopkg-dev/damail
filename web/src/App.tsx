@@ -72,7 +72,7 @@ export function App() {
       <Route path="/settings/audit" element={<Navigate to="/audit" replace />} />
       <Route element={<AppLayout username={status.data.user.username} />}>
         <Route path="/" element={<OverviewPage username={status.data.user.username} />} />
-        <Route path="/mail" element={<MailPage />} />
+        <Route path="/mail" element={<MailPage user={status.data.user} />} />
         <Route path="/outbox" element={<OutboxPage />} />
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/subscriptions" element={<SubscriptionsPage />} />
