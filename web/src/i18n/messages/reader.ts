@@ -45,6 +45,9 @@ const zh = {
   unstar: '取消星标',
   star: '加星标',
   downloadEml: '下载原始邮件 (.eml)',
+  moreActions: '更多操作',
+  fitToScreen: '适应屏幕',
+  actualSize: '原始大小 (100%)',
   // 单封邮件的右键菜单
   ctx: {
     markedRead: '已标为已读',
@@ -102,6 +105,9 @@ const en: typeof zh = {
   unstar: 'Unstar',
   star: 'Star',
   downloadEml: 'Download original (.eml)',
+  moreActions: 'More actions',
+  fitToScreen: 'Fit to screen',
+  actualSize: 'Actual size (100%)',
   ctx: {
     markedRead: 'Marked as read',
     starred: 'Starred',

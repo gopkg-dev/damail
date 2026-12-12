@@ -1,10 +1,11 @@
-import { Button, Empty, Flex, Grid, Splitter, Typography, theme } from 'antd';
+import { Button, Empty, Flex, Splitter, Typography, theme } from 'antd';
 import { useNavigate, useSearchParams } from 'react-router';
 import { AiSearchResults } from '../components/AiSearchResults';
 import { SearchBox, SearchConditions, searchLang } from '../components/SearchBox';
 import { ThreadList } from '../components/ThreadList';
 import { ThreadView } from '../components/ThreadView';
 import { useAccounts, useFolders, useLabels } from '../hooks/data';
+import { useIsCompact } from '../hooks/viewport';
 import { labelHasName, labelName as nameOf } from '../components/Labels';
 import { folderLabel } from '../lib/format';
 import { categoryOfQuery, labelOfQuery, localizeQuery, normalizeQuery } from '../lib/search';
@@ -13,8 +14,8 @@ import { t, useLocale } from '../i18n';
 
 export function MailPage() {
   const { token } = theme.useToken();
-  // 窄屏（< 992px）改为单栏：列表和详情二选一
-  const narrow = !Grid.useBreakpoint().lg;
+  // 紧凑视口（< 1024px）改为单栏：列表和详情二选一，使用 matchMedia 零首屏闪烁
+  const compact = useIsCompact();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const accounts = useAccounts();
@@ -106,24 +107,36 @@ export function MailPage() {
     );
   }
 
+  const showSearchBar = !(compact && selected);
+
   return (
-    <Flex vertical style={{ height: '100%' }}>
-      <Flex align="center" gap={12} style={{ padding: '10px 16px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
-        {!narrow && (
-          <Typography.Title level={5} ellipsis style={{ margin: 0, minWidth: 0, flex: '0 1 auto', maxWidth: 280 }}>
-            {title}
-          </Typography.Title>
-        )}
-        <SearchBox q={q} aiMode={aiMode} narrow={narrow} placeholder={aiMode ? t.mail.aiPlaceholder : narrow && !searching ? t.mail.searchIn(title) : t.mail.searchAll} onSearch={onSearch} />
-      </Flex>
-      {/* 搜索条件标签；侧栏点进来的单个分类、标签筛选标题已经写明，不再重复 */}
-      {searching && !aiMode && (
-        <div style={{ padding: '6px 16px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
-          <SearchConditions q={q} onChange={(next) => onSearch(next, false)} />
-        </div>
+    <Flex vertical className="mail-page" style={{ height: '100%' }}>
+      {showSearchBar && (
+        <>
+          <Flex align="center" gap={12} className="mail-search-bar" style={{ padding: '10px 16px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
+            {!compact && (
+              <Typography.Title level={5} ellipsis style={{ margin: 0, minWidth: 0, flex: '0 1 auto', maxWidth: 280 }}>
+                {title}
+              </Typography.Title>
+            )}
+            <SearchBox
+              q={q}
+              aiMode={aiMode}
+              narrow={compact}
+              placeholder={aiMode ? t.mail.aiPlaceholder : compact && !searching ? t.mail.searchIn(title) : t.mail.searchAll}
+              onSearch={onSearch}
+            />
+          </Flex>
+          {/* 搜索条件标签；侧栏点进来的单个分类、标签筛选标题已经写明，不再重复 */}
+          {searching && !aiMode && (
+            <div className="mail-conditions-bar" style={{ padding: '6px 16px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
+              <SearchConditions q={q} onChange={(next) => onSearch(next, false)} />
+            </div>
+          )}
+        </>
       )}
-      {narrow ? (
-        <div style={{ flex: 1, minHeight: 0 }}>
+      {compact ? (
+        <div className="mail-compact-pane" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           {selected ? (
             <ThreadView
               key={selected}

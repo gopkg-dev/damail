@@ -64,7 +64,12 @@ export function AnalysisPage() {
   }, [loaded, form, qc]);
 
   if (data.isPending) return <Spin style={{ margin: 48 }} />;
-  if (data.isError) return <Alert type="error" showIcon title={t.analysis.loadFailed} description={data.error.message} style={{ margin: 24 }} />;
+  if (data.isError)
+    return (
+      <div className="page-pad">
+        <Alert type="error" showIcon title={t.analysis.loadFailed} description={data.error.message} />
+      </div>
+    );
   const d = data.data;
   const aiReady = d.ai.enabled && d.ai.hasApiKey;
 
@@ -106,10 +111,10 @@ export function AnalysisPage() {
 
   return (
     <Form form={form} component={false} initialValues={{ enabled: true, accountIds: null }}>
-      <div style={{ padding: 24, height: '100%', boxSizing: 'border-box', overflow: 'auto' }}>
+      <div className="page-pad analysis-page">
         <Flex vertical gap={16}>
           <Flex align="center" justify="space-between" gap={16} wrap>
-            <div>
+            <div style={{ minWidth: 0, flex: '1 1 200px' }}>
               <Typography.Title level={4} style={{ margin: 0 }}>
                 {t.analysis.title}
               </Typography.Title>

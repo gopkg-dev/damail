@@ -28,7 +28,6 @@ import {
   Dropdown,
   Flex,
   Form,
-  Grid,
   Input,
   InputNumber,
   Modal,
@@ -46,6 +45,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { api, uploadDraftAttachment, type Account, type AccountSummary, type Address, type ComposeMode, type Draft } from '../api';
 import { t } from '../i18n';
 import { useAccounts } from '../hooks/data';
+import { useIsMobile } from '../hooks/viewport';
 import { FileIcon } from '../lib/fileIcon';
 import { colorFor, formatAddress, formatSendAt, formatSize, fullDate } from '../lib/format';
 import { useNavigate } from 'react-router';
@@ -228,11 +228,11 @@ function senderLabel(name: string | null | undefined, email: string, dotColor?: 
       {dotColor && <span className="compose-from-dot" style={{ background: dotColor }} />}
       {showName ? (
         <>
-          {name}
+          <span className="compose-from-name">{name}</span>
           <span className="compose-from-email">{email}</span>
         </>
       ) : (
-        email
+        <span className="compose-from-name">{email}</span>
       )}
     </span>
   );
@@ -303,7 +303,7 @@ function ComposeDrawer({
   const qc = useQueryClient();
   const navigate = useNavigate();
   const accounts = useAccounts();
-  const narrow = !Grid.useBreakpoint().md;
+  const narrow = useIsMobile();
   const [form] = Form.useForm<Values>();
   const [open, setOpen] = useState(true);
   const [busy, setBusy] = useState<'send' | 'reject' | 'delete' | null>(null);
@@ -654,7 +654,9 @@ function ComposeDrawer({
   );
   const rejectButton = draft?.status === 'pending' && (
     <Popconfirm title={t.compose.rejectTitle} description={t.compose.rejectDesc} okText={t.compose.reject} onConfirm={reject}>
-      <Button loading={busy === 'reject'}>{t.compose.reject}</Button>
+      <Button className="compose-reject" loading={busy === 'reject'}>
+        {t.compose.reject}
+      </Button>
     </Popconfirm>
   );
   const attachButton = (
@@ -678,6 +680,16 @@ function ComposeDrawer({
         }}
         prefix={<BellOutlined />}
         popupMatchSelectWidth={false}
+        classNames={{ popup: { root: 'compose-select-popup' } }}
+        labelRender={
+          narrow
+            ? ({ value }) => {
+                const days = Number(value);
+                if (!days) return t.compose.noFollowUp;
+                return FOLLOW_UP_DAYS.find((d) => d.value === days)?.label ?? t.compose.followUpAfter(String(days));
+              }
+            : undefined
+        }
         options={[{ value: 0, label: t.compose.noFollowUp }, ...FOLLOW_UP_DAYS.map((d) => ({ value: d.value, label: t.compose.followUpAfter(d.label) }))]}
         aria-label={t.compose.followUpAria}
       />
@@ -734,6 +746,7 @@ function ComposeDrawer({
       suffixIcon={singleSender ? null : undefined}
       open={singleSender ? false : undefined}
       popupMatchSelectWidth={false}
+      classNames={{ popup: { root: 'compose-select-popup' } }}
       options={fromOptions}
     />
   );
@@ -845,8 +858,10 @@ function ComposeDrawer({
             void removeAttachment(i);
           }}
         >
-          <span className="compose-attachment-name">{a.filename}</span>
-          <span className="compose-attachment-size">{formatSize(a.size)}</span>
+          <span className="compose-attachment-body">
+            <span className="compose-attachment-name">{a.filename}</span>
+            <span className="compose-attachment-size">{formatSize(a.size)}</span>
+          </span>
         </Tag>
       ))}
     </div>
@@ -915,13 +930,17 @@ function ComposeDrawer({
   const foot =
     draft &&
     (editable ? (
-      <div className="cv-foot">
-        {sendGroup}
-        {rejectButton}
-        {attachButton}
-        {followSelect}
-        <span className="cv-foot-gap" />
-        {trashButton}
+      <div className={`cv-foot${rejectButton ? ' is-review' : ''}`}>
+        <div className="cv-foot-primary">
+          {sendGroup}
+          {rejectButton}
+        </div>
+        <div className="cv-foot-tools">
+          {attachButton}
+          {followSelect}
+          <span className="cv-foot-gap" />
+          {trashButton}
+        </div>
       </div>
     ) : (
       <div className="cv-foot">
