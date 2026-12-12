@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, App, Button, Card, Checkbox, Drawer, Empty, Flex, Form, Input, Popconfirm, Radio, Select, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { api, type Rule, type RuleAction, type RuleCondition, type RuleTestResult } from '../../api';
+import { api, getAiAnalysisSettings, type Rule, type RuleAction, type RuleCondition, type RuleTestResult } from '../../api';
 import { CATEGORY_META, PRIORITY_META } from '../../components/Insight';
 import { useAccounts, useFolders, useLabels } from '../../hooks/data';
 import { labelName as nameOf } from '../../components/Labels';
@@ -72,7 +72,7 @@ function defaultsFor(field: string): Partial<RuleCondition> {
   return { op: 'is', value: true };
 }
 
-export function RulesPage() {
+export function RulesPage({ isAdmin }: { isAdmin: boolean }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -87,7 +87,18 @@ export function RulesPage() {
     queryKey: ['channel-list'],
     queryFn: () => api<{ id: number; name: string; type: string; enabled: boolean }[]>('/api/v1/channels'),
   });
-  const ai = useQuery({ queryKey: ['ai-settings'], queryFn: () => api<{ enabled: boolean; hasApiKey: boolean }>('/api/admin/ai') });
+  const aiSettings = useQuery({
+    queryKey: ['ai-settings'],
+    queryFn: () => api<{ enabled: boolean; hasApiKey: boolean }>('/api/admin/ai'),
+    enabled: isAdmin,
+  });
+  const analysis = useQuery({
+    queryKey: ['ai-analysis'],
+    queryFn: getAiAnalysisSettings,
+    enabled: !isAdmin,
+    select: (settings) => settings.ai,
+  });
+  const ai = isAdmin ? aiSettings.data : analysis.data;
   const [editing, setEditing] = useState<Rule | 'new' | null>(null);
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['rules'] });
@@ -134,17 +145,18 @@ export function RulesPage() {
         </Button>
       </Flex>
 
-      {usesAi && ai.data && !(ai.data.enabled && ai.data.hasApiKey) && (
+      {usesAi && ai && !(ai.enabled && ai.hasApiKey) && (
         <Alert
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
           title={t.rules.aiWarning}
-          action={
+          description={isAdmin ? undefined : t.common.managedByAdmin}
+          action={isAdmin && (
             <Button size="small" onClick={() => navigate('/ai/models')}>
               {t.rules.goSettings}
             </Button>
-          }
+          )}
         />
       )}
 
@@ -176,6 +188,7 @@ export function RulesPage() {
                   <div>
                     <Flex gap={8} align="center" wrap>
                       <Typography.Text strong>{r.name}</Typography.Text>
+                      {r.accountIds?.length === 0 && <Tag color="warning">{t.accounts.pickOne}</Tag>}
                       {r.accountIds?.map((id) => (
                         <Tag key={id} style={{ fontSize: 11 }}>
                           {accountName(id)}
@@ -212,7 +225,7 @@ export function RulesPage() {
                 title: t.rules.enabled,
                 dataIndex: 'enabled',
                 width: 70,
-                render: (v: boolean, r) => <Switch size="small" checked={v} onChange={(x) => toggle(r, x)} />,
+                render: (v: boolean, r) => <Switch size="small" checked={v} disabled={r.accountIds?.length === 0} onChange={(x) => toggle(r, x)} />,
               },
               {
                 title: '',
@@ -261,7 +274,7 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
   const actions = Form.useWatch('actions', form) ?? [];
 
   const initial: FormValues = rule
-    ? { ...rule, accountIds: rule.accountIds?.length ? rule.accountIds : null }
+    ? { ...rule }
     : {
         name: '',
         enabled: true,

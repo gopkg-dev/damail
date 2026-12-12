@@ -13,9 +13,11 @@ import { guardInsight, riskCondSql, risksFor, securityFor, securityMode, type Ri
 import { L } from '../i18n/index.js';
 import { completeMessage } from './message-source.js';
 import { accountOrder } from './account-order.js';
+import { accountScopeSql, maybeUserId } from './tenancy.js';
 
-/** 访问范围：API Key 可以限定只能看某些账户，null 表示全部 */
-export type Scope = { accountIds: number[] | null };
+/** 外部凭证始终解析为具体邮箱列表；系统任务必须显式声明。 */
+export type Scope = ({ system?: false; accountIds: number[] } | { system: true; accountIds?: never }) & { userId?: number; allAccounts?: boolean };
+export const SYSTEM_SCOPE: Scope = { system: true };
 
 export type View = 'inbox' | 'important' | 'sent' | 'junk' | 'starred' | 'unread' | 'all' | 'waiting' | 'risky';
 
@@ -50,7 +52,7 @@ const onlyVerification = (categories: string[]) => categories.length > 0 && cate
 async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   const conds: SQL[] = [];
   const { scope } = opts;
-  if (scope.accountIds) conds.push(scope.accountIds.length ? inArray(messages.accountId, scope.accountIds) : sql`false`);
+  if (!scope.system) conds.push(scope.accountIds.length ? inArray(messages.accountId, scope.accountIds) : sql`false`);
   if (opts.accountId) conds.push(eq(messages.accountId, opts.accountId));
   if (opts.folderId) conds.push(eq(messages.folderId, opts.folderId));
 
@@ -112,7 +114,7 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   }
   // 标签按名字匹配（任意一种语言的名称，不区分大小写）；多个 label: 表示都要有
   const hasLabel = (name: string) =>
-    sql`EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ${messages.id} AND NOT ml.removed AND EXISTS (SELECT 1 FROM jsonb_each(l.i18n) e WHERE lower(e.value->>'name') = lower(${name})))`;
+    sql`EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id JOIN accounts a ON a.id = ${messages.accountId} AND a.user_id = l.user_id WHERE ml.message_id = ${messages.id} AND NOT ml.removed AND EXISTS (SELECT 1 FROM jsonb_each(l.i18n) e WHERE lower(e.value->>'name') = lower(${name})))`;
   for (const v of q.label) conds.push(hasLabel(v));
   for (const v of q.notLabel) conds.push(sql`NOT ${hasLabel(v)}`);
   if (q.needsReply !== undefined)
@@ -260,7 +262,7 @@ function sameMailKey(m: SQL, fallback: SQL) {
 
 /** 按会话补全列表需要的字段：最后一封的内容、参与人、未读和星标汇总；合并了副本的，未读、星标、邮箱把副本也算上 */
 async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest_id: string; copy_threads?: string[] }[], scope: Scope) {
-  const scopeCond = scope.accountIds ? (scope.accountIds.length ? sql`AND m2.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`) : sql``;
+  const scopeCond = !scope.system ? (scope.accountIds.length ? sql`AND m2.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`) : sql``;
   const threadIds = rows.map((r) => r.thread_id);
   const allThreadIds = [...threadIds, ...rows.flatMap((r) => r.copy_threads ?? [])];
   const latestIds = rows.map((r) => Number(r.latest_id));
@@ -385,7 +387,7 @@ export async function searchMessages(opts: ListOptions) {
 }
 
 export function inScope(scope: Scope, accountId: number) {
-  return !scope.accountIds || scope.accountIds.includes(accountId);
+  return scope.system || scope.accountIds.includes(accountId);
 }
 
 /** 列表里只带标签需要的字段 */
@@ -461,8 +463,8 @@ export async function getMessage(scope: Scope, id: number): Promise<MessageDetai
     .innerJoin(folders, eq(folders.id, messages.folderId))
     .innerJoin(accounts, eq(accounts.id, messages.accountId))
     .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
-    .where(eq(messages.id, id));
-  if (!row || !inScope(scope, row.m.accountId)) return null;
+    .where(and(eq(messages.id, id), accountScopeSql(sql`${messages.accountId}`, scope)));
+  if (!row) return null;
   return (await withExtras([row]))[0]!;
 }
 
@@ -496,7 +498,7 @@ async function withExtras(rows: { m: Message; accountEmail: string; folderPath: 
 
 export async function getThread(scope: Scope, threadId: string) {
   const conds = [eq(messages.threadId, threadId)];
-  if (scope.accountIds) conds.push(scope.accountIds.length ? inArray(messages.accountId, scope.accountIds) : sql`false`);
+  if (!scope.system) conds.push(scope.accountIds.length ? inArray(messages.accountId, scope.accountIds) : sql`false`);
   const rows = await db
     .select(detailColumns)
     .from(messages)
@@ -529,7 +531,7 @@ export async function getThread(scope: Scope, threadId: string) {
  * 全部邮箱视图里打开时操作一起作用到它们
  */
 async function copyThreadsOf(scope: Scope, threadId: string): Promise<{ threadId: string; flagged: boolean }[]> {
-  const scopeCond = scope.accountIds ? (scope.accountIds.length ? sql`AND m.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`) : sql``;
+  const scopeCond = !scope.system ? (scope.accountIds.length ? sql`AND m.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`) : sql``;
   const result = await db.execute<{ thread_id: string; flagged: boolean }>(sql`
     WITH mine AS (
       SELECT DISTINCT m.message_id, ${sameMailKey(sql`m`, sql`m.id::text`)} AS mail_key, m.account_id
@@ -552,7 +554,7 @@ async function copyThreadsOf(scope: Scope, threadId: string): Promise<{ threadId
 /** 会话主题（第一封邮件的主题），看不到这个会话时返回 null */
 export async function getThreadSubject(scope: Scope, threadId: string) {
   const conds = [eq(messages.threadId, threadId)];
-  if (scope.accountIds) conds.push(scope.accountIds.length ? inArray(messages.accountId, scope.accountIds) : sql`false`);
+  if (!scope.system) conds.push(scope.accountIds.length ? inArray(messages.accountId, scope.accountIds) : sql`false`);
   const [row] = await db
     .select({ subject: messages.subject })
     .from(messages)
@@ -563,8 +565,8 @@ export async function getThreadSubject(scope: Scope, threadId: string) {
 }
 
 export async function getAttachment(scope: Scope, messageId: number, index: number) {
-  const stored = await db.query.messages.findFirst({ where: eq(messages.id, messageId) });
-  if (!stored || !inScope(scope, stored.accountId)) return null;
+  const stored = await db.query.messages.findFirst({ where: and(eq(messages.id, messageId), accountScopeSql(sql`${messages.accountId}`, scope)) });
+  if (!stored) return null;
   const msg = await completeMessage(stored);
   if (!msg.rawPath) return null;
   const raw = await readRaw(msg.rawPath);
@@ -595,8 +597,8 @@ export async function getAttachment(scope: Scope, messageId: number, index: numb
 }
 
 export async function getRaw(scope: Scope, messageId: number) {
-  const stored = await db.query.messages.findFirst({ where: eq(messages.id, messageId) });
-  if (!stored || !inScope(scope, stored.accountId)) return null;
+  const stored = await db.query.messages.findFirst({ where: and(eq(messages.id, messageId), accountScopeSql(sql`${messages.accountId}`, scope)) });
+  if (!stored) return null;
   const msg = await completeMessage(stored);
   if (!msg.rawPath) return null;
   return readRaw(msg.rawPath);
@@ -623,8 +625,12 @@ export async function listAccountsWithStats(scope: Scope, userId?: number) {
       messageCount: sql<number>`(SELECT count(*) FROM messages mm WHERE mm.account_id = "accounts"."id")::int`,
     })
     .from(accounts)
-    .orderBy(...accountOrder(userId));
-  return rows.filter((r) => inScope(scope, r.id));
+    .where(and(accountScopeSql(sql`${accounts.id}`, scope), userId === undefined ? undefined : eq(accounts.userId, userId)))
+    .orderBy(accounts.id);
+  const visible = rows.filter((r) => inScope(scope, r.id));
+  if (userId === undefined) return visible;
+  const { ordered, defaultSenderId } = await accountOrder(db, userId, visible);
+  return ordered.map(row => row.id === defaultSenderId ? { ...row, defaultSender: true } : row);
 }
 
 export async function listFolders(scope: Scope, accountId?: number) {
@@ -643,7 +649,7 @@ export async function listFolders(scope: Scope, accountId?: number) {
       lastSyncAt: folders.lastSyncAt,
     })
     .from(folders)
-    .where(accountId ? eq(folders.accountId, accountId) : undefined)
+    .where(and(accountScopeSql(sql`${folders.accountId}`, scope), accountId ? eq(folders.accountId, accountId) : undefined))
     .orderBy(asc(folders.accountId), asc(folders.path));
   return rows.filter((r) => inScope(scope, r.accountId));
 }
@@ -705,6 +711,7 @@ export async function getStats(scope: Scope) {
         await db.execute<{ label_id: number; total: number; unread: number }>(sql`
           SELECT ml.label_id, count(*)::int AS total, (count(*) FILTER (WHERE NOT m.seen))::int AS unread
           FROM message_labels ml JOIN messages m ON m.id = ml.message_id JOIN folders f ON f.id = m.folder_id
+          JOIN accounts a ON a.id = m.account_id JOIN labels l ON l.id = ml.label_id AND l.user_id = a.user_id
           WHERE NOT ml.removed AND m.account_id = ANY(${sql.param(ids)}::int[]) AND coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk')
           GROUP BY ml.label_id
         `)
@@ -749,15 +756,15 @@ export async function searchContacts(scope: Scope, q: string, limit = 10) {
   const res = await db.execute<{ name: string | null; alias: string | null; address: string; n: number }>(sql`
     WITH c AS (
       SELECT m.from_name AS name, lower(m.from_address) AS address FROM messages m
-      WHERE m.from_address IS NOT NULL AND (${ids === null} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))
+      WHERE m.from_address IS NOT NULL AND (${scope.system === true} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))
       UNION ALL
       SELECT r->>'name', lower(r->>'address') FROM messages m
       JOIN folders f ON f.id = m.folder_id AND f.special_use = '\\Sent'
       CROSS JOIN LATERAL jsonb_array_elements(m."to" || m.cc) r
-      WHERE (${ids === null} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))
+      WHERE (${scope.system === true} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))
     )
     SELECT (array_agg(c.name ORDER BY c.name IS NULL))[1] AS name, c.address, ca.alias, count(*)::int AS n
-    FROM c LEFT JOIN contact_aliases ca ON ca.address = c.address
+    FROM c LEFT JOIN contact_aliases ca ON ca.address = c.address AND ca.user_id = ${scope.userId ?? maybeUserId() ?? -1}
     WHERE c.address ILIKE ${pattern} OR c.name ILIKE ${pattern} OR ca.alias ILIKE ${pattern}
     GROUP BY c.address, ca.alias ORDER BY n DESC LIMIT ${limit}
   `);

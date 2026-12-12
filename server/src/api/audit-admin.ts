@@ -1,7 +1,7 @@
-import { and, count, desc, eq, gte, ilike, inArray, isNotNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { requireSession, type AppEnv } from '../auth/index.js';
+import { requireAdmin, requireSession, type AppEnv } from '../auth/index.js';
 import { db } from '../db/index.js';
 import { accounts, apiKeys, auditLogs, mcpAuthorizations, rules, settings, users } from '../db/schema.js';
 import { actionLabel } from '../lib/audit-labels.js';
@@ -31,7 +31,7 @@ function ids(actors: string[], prefix: string) {
 }
 
 /** 把 user:1、key:3 这类操作者换成可读名称（API Key 吊销后仍显示原名称） */
-async function actorLabels(actors: string[]) {
+async function actorLabels(actors: string[], userId: number) {
   const labels = new Map<string, string>([
     ['system', t().audit.actor.system],
     ['anonymous', t().audit.actor.anonymous],
@@ -41,25 +41,25 @@ async function actorLabels(actors: string[]) {
       ? db
           .select({ id: users.id, name: users.username })
           .from(users)
-          .where(inArray(users.id, ids(actors, 'user')))
+          .where(and(inArray(users.id, ids(actors, 'user')), eq(users.id, userId)))
       : [],
     ids(actors, 'key').length
       ? db
           .select({ id: apiKeys.id, name: apiKeys.name })
           .from(apiKeys)
-          .where(inArray(apiKeys.id, ids(actors, 'key')))
+          .where(and(inArray(apiKeys.id, ids(actors, 'key')), eq(apiKeys.userId, userId)))
       : [],
     ids(actors, 'oauth').length
       ? db
           .select({ id: mcpAuthorizations.id, name: mcpAuthorizations.clientName, clientId: mcpAuthorizations.clientId })
           .from(mcpAuthorizations)
-          .where(inArray(mcpAuthorizations.id, ids(actors, 'oauth')))
+          .where(and(inArray(mcpAuthorizations.id, ids(actors, 'oauth')), eq(mcpAuthorizations.userId, userId)))
       : [],
     ids(actors, 'rule').length
       ? db
           .select({ id: rules.id, name: rules.name })
           .from(rules)
-          .where(inArray(rules.id, ids(actors, 'rule')))
+          .where(and(inArray(rules.id, ids(actors, 'rule')), eq(rules.userId, userId)))
       : [],
   ]);
   for (const x of u) labels.set(`user:${x.id}`, x.name);
@@ -75,7 +75,14 @@ export const auditAdminRoutes = new Hono<AppEnv>()
   .use('/audit-logs', requireSession())
   .get('/audit-logs', async (c) => {
     const f = query.parse(c.req.query());
-    const where: SQL[] = [];
+    const { userId, role } = c.var.auth;
+    const owned = eq(auditLogs.userId, userId);
+    // 实例管理员可以排查匿名认证失败。个人日志可能包含邮件搜索词、收件人和文件夹信息。
+    const anonymousAuth = and(isNull(auditLogs.userId), eq(auditLogs.actor, 'anonymous'), inArray(auditLogs.action, [
+      'auth.login_failed', 'auth.login_blocked', 'auth.token_invalid', 'auth.break_glass_login',
+    ]));
+    const emergency = inArray(auditLogs.action, ['auth.break_glass_login', 'admin.protect', 'admin.unprotect', 'admin.cli_list', 'admin.cli_recover', 'admin.cli_protect', 'admin.cli_unprotect', 'admin.cli_invalid']);
+    const where: SQL[] = [role === 'admin' ? or(owned, anonymousAuth, emergency)! : owned];
     if (f.source) where.push(eq(auditLogs.source, f.source));
     if (f.actor) {
       if (ACTOR_TYPES.includes(f.actor)) where.push(sql`${auditLogs.actor} like ${`${f.actor}:%`}`);
@@ -103,10 +110,10 @@ export const auditAdminRoutes = new Hono<AppEnv>()
     const total = totals[0]?.total ?? 0;
 
     // 对象是 oauth:2、key:3 这类引用时也换成名称
-    const labels = await actorLabels([...rows.map((r) => r.actor), ...rows.flatMap((r) => (r.target && REF.test(r.target) ? [r.target] : []))]);
+    const labels = await actorLabels([...rows.map((r) => r.actor), ...rows.flatMap((r) => (r.target && REF.test(r.target) ? [r.target] : []))], userId);
     const accountIds = [...new Set(rows.map((r) => r.accountId).filter((x): x is number => x != null))];
     const accountRows = accountIds.length
-      ? await db.select({ id: accounts.id, email: accounts.email }).from(accounts).where(inArray(accounts.id, accountIds))
+      ? await db.select({ id: accounts.id, email: accounts.email }).from(accounts).where(and(inArray(accounts.id, accountIds), eq(accounts.userId, userId)))
       : [];
     const accountEmail = new Map(accountRows.map((a) => [a.id, a.email]));
     const tools = rows.some((r) => r.action === 'mcp.call') ? new Map((await toolCatalog()).map((t) => [t.name, t.title])) : new Map<string, string>();
@@ -125,12 +132,14 @@ export const auditAdminRoutes = new Hono<AppEnv>()
   })
   // 筛选用的操作者列表：用户、API Key（含已吊销）、OAuth 授权
   .get('/audit-logs/actors', async (c) => {
+    const { userId } = c.var.auth;
     const [u, k, o] = await Promise.all([
-      db.select({ id: users.id, name: users.username }).from(users).orderBy(users.id),
-      db.select({ id: apiKeys.id, name: apiKeys.name, revokedAt: apiKeys.revokedAt }).from(apiKeys).orderBy(desc(apiKeys.id)),
+      db.select({ id: users.id, name: users.username }).from(users).where(eq(users.id, userId)),
+      db.select({ id: apiKeys.id, name: apiKeys.name, revokedAt: apiKeys.revokedAt }).from(apiKeys).where(eq(apiKeys.userId, userId)).orderBy(desc(apiKeys.id)),
       db
         .select({ id: mcpAuthorizations.id, name: mcpAuthorizations.clientName, clientId: mcpAuthorizations.clientId, revokedAt: mcpAuthorizations.revokedAt })
         .from(mcpAuthorizations)
+        .where(eq(mcpAuthorizations.userId, userId))
         .orderBy(desc(mcpAuthorizations.id)),
     ]);
     return c.json([
@@ -140,7 +149,7 @@ export const auditAdminRoutes = new Hono<AppEnv>()
     ]);
   })
   .get('/audit-logs/settings', async (c) => c.json({ retentionDays: await auditRetentionDays() }))
-  .put('/audit-logs/settings', async (c) => {
+  .put('/audit-logs/settings', requireAdmin(), async (c) => {
     const { retentionDays } = z.object({ retentionDays: z.number().int().min(0).max(3650) }).parse(await c.req.json());
     if (retentionDays > 0 && retentionDays < 7) return c.json({ error: t().audit.retentionMin }, 400);
     const value = { retentionDays };

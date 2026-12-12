@@ -3,6 +3,7 @@ import type { AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { mcpAuthorizations } from '../db/schema.js';
+import { activeUser, resolveScope } from '../services/tenancy.js';
 import { PgAdapter } from './adapter.js';
 import { isAllowedClientId } from './provider.js';
 import { BASE_SCOPES, internalScopes, isOAuthScope, type OAuthScope } from './scopes.js';
@@ -63,6 +64,8 @@ export async function resolveOAuthToken(token: string): Promise<AuthContext | nu
 
   const authz = await db.query.mcpAuthorizations.findFirst({ where: eq(mcpAuthorizations.grantId, grantId) });
   if (!authz || authz.revokedAt) return null;
+  const user = await activeUser(authz.userId);
+  if (!user || user.mustChangePassword) return null;
   if (String(authz.userId) !== String(at.accountId) || authz.clientId !== clientId || authz.resource !== config.mcpOAuth.resource) return null;
 
   // 令牌上的 scope 与用户在同意页实际授予的 scope 取交集，任何一方都不能单独扩权
@@ -85,8 +88,9 @@ export async function resolveOAuthToken(token: string): Promise<AuthContext | nu
   return {
     kind: 'oauth',
     userId: authz.userId,
+    role: user.role,
     scopes: internalScopes(scopes),
-    scope: { accountIds: authz.accountIds ?? null },
+    scope: await resolveScope(authz.userId, authz.accountIds),
     oauth: { authorizationId: authz.id, clientId, scopes },
   };
 }

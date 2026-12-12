@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import { and, desc, eq, inArray } from 'drizzle-orm';
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from './tenant-test.js';
 import { Browser, callTool, obtainTokens, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -647,7 +647,7 @@ describe('权限、账户范围隔离与 MCP 工具', () => {
       method: 'POST',
       body: { ids: [env.messages.home.id], action: 'dismiss_needs_reply' },
     });
-    assert.equal(denied.status, 403);
+    assert.equal(denied.status, 404);
 
     const mcpDenied = await callTool(env, workOnlyKey, 'set_needs_reply', { ids: [env.messages.home.id], needs_reply: false });
     assert.equal(mcpDenied.json.result?.isError, true);

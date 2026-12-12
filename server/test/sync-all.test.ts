@@ -3,7 +3,7 @@
  * SYNC_ENABLED=true 仅触发已启用邮箱并写入审计日志，以及出错退避时手动同步能立即唤醒重连。
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { asc, eq } from 'drizzle-orm';
 import auditMessages from '../src/i18n/messages/audit.js';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';

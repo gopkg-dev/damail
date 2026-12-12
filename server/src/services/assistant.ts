@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
@@ -18,6 +19,7 @@ import { ANALYTICS_RANGES, getAnalytics, type AnalyticsRange } from './analytics
 import { createDraft, deleteDraft, listDrafts, submitDraft } from './drafts.js';
 import { getMessage, getStats, getThread, listAccountsWithStats, searchMessages, type MessageDetail } from './mail.js';
 import { TZ, latestReport } from './reports.js';
+import { accountScopeSql } from './tenancy.js';
 
 /**
  * 站内 AI 助手：在网页里和模型对话，模型通过工具查邮件、看统计、起草回复。
@@ -267,7 +269,7 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
 
 async function systemPrompt() {
   const now = new Date();
-  const accounts = await db.query.accounts.findMany({ columns: { id: true, name: true, email: true, aliases: true } });
+  const accounts = await db.query.accounts.findMany({ columns: { id: true, name: true, email: true, aliases: true }, where: (a) => accountScopeSql(sql`${a.id}`) });
   return prompt('assistant', {
     accounts:
       accounts

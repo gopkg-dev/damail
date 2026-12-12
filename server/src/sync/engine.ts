@@ -1,9 +1,11 @@
-import { eq } from 'drizzle-orm';
+import type { Scope } from '../services/mail.js';
+import { and, eq, sql } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts } from '../db/schema.js';
 import { AccountWorker } from './account-worker.js';
 import { GraphWorker } from './graph-worker.js';
+import { activeUser, accountScopeSql } from '../services/tenancy.js';
 
 type Worker = { start(): void; stop(): Promise<void>; requestSync(kind: 'inbox' | 'all'): void };
 
@@ -13,15 +15,23 @@ class LazyWorker implements Worker {
   private stopped = false;
   private queued: Array<'inbox' | 'all'> = [];
 
-  constructor(private readonly accountId: number) {}
+  constructor(private readonly accountId: number, private readonly discard: () => void) {}
 
   start() {
-    void db.query.accounts.findFirst({ where: eq(accounts.id, this.accountId), columns: { protocol: true } }).then((a) => {
-      if (this.stopped || !a) return;
+    void db.query.accounts.findFirst({ where: eq(accounts.id, this.accountId), columns: { protocol: true, userId: true } }).then(async (a) => {
+      if (this.stopped) return;
+      if (!a || !await activeUser(a.userId)) {
+        this.discard();
+        return;
+      }
+      if (this.stopped) return;
       this.inner = a.protocol === 'graph' ? new GraphWorker(this.accountId) : new AccountWorker(this.accountId);
       this.inner.start();
       for (const kind of this.queued) this.inner.requestSync(kind);
       this.queued = [];
+    }).catch((err) => {
+      this.discard();
+      console.warn(`[sync] 邮箱 ${this.accountId} 启动失败`, err);
     });
   }
 
@@ -44,14 +54,16 @@ class SyncEngine {
       console.log('[sync] SYNC_ENABLED=false，同步引擎未启动');
       return;
     }
-    const list = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.enabled, true));
+    const list = await db.select({ id: accounts.id }).from(accounts).where(and(eq(accounts.enabled, true), sql`EXISTS (SELECT 1 FROM users WHERE id = ${accounts.userId} AND disabled_at IS NULL)`));
     for (const { id } of list) this.startAccount(id);
     console.log(`[sync] 已启动 ${list.length} 个账户的同步`);
   }
 
   startAccount(accountId: number) {
     if (!config.syncEnabled || this.workers.has(accountId)) return;
-    const worker = new LazyWorker(accountId);
+    const worker = new LazyWorker(accountId, () => {
+      if (this.workers.get(accountId) === worker) this.workers.delete(accountId);
+    });
     this.workers.set(accountId, worker);
     worker.start();
   }
@@ -76,9 +88,9 @@ class SyncEngine {
   }
 
   /** 触发所有已启用邮箱立即同步，返回触发的邮箱数 */
-  async syncAll() {
+  async syncAll(scope: Scope = { system: true }) {
     if (!config.syncEnabled) return { count: 0, disabled: true };
-    const list = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.enabled, true));
+    const list = await db.select({ id: accounts.id }).from(accounts).where(and(accountScopeSql(sql`${accounts.id}`, scope), eq(accounts.enabled, true), sql`EXISTS (SELECT 1 FROM users WHERE id = ${accounts.userId} AND disabled_at IS NULL)`));
     for (const { id } of list) this.syncNow(id);
     return { count: list.length, disabled: false };
   }

@@ -4,7 +4,7 @@
  * 非流式调用（generateText / generateJson / testAiConfig / fetchUpstreamModels）与用量统计。
  */
 import assert from 'node:assert/strict';
-import { after, afterEach, before, describe, test } from 'node:test';
+import { after, afterEach, before, describe, test } from './tenant-test.js';
 import { z } from 'zod';
 import { setup, type Env } from './helpers.js';
 
@@ -42,7 +42,7 @@ const auth = () => ({
   kind: 'session' as const,
   userId: env.users.alice.id,
   scopes: ['read', 'organize', 'draft', 'send', 'automation', 'admin'],
-  scope: { accountIds: null },
+  scope: { system: true as const },
 });
 
 before(async () => {

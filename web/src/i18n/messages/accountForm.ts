@@ -78,6 +78,7 @@ const zh = {
   smtpOk: '发信（SMTP）连接成功',
   smtpFailed: (err: string) => `发信（SMTP）不可用，收信不受影响：${err}`,
   connectFailed: '连接失败',
+  testInvalid: '请先补全必填项再测试连接',
 };
 
 const en: typeof zh = {
@@ -165,6 +166,7 @@ const en: typeof zh = {
   smtpOk: 'Outgoing (SMTP) connected',
   smtpFailed: (err: string) => `Outgoing (SMTP) unavailable; receiving still works: ${err}`,
   connectFailed: 'Connection failed',
+  testInvalid: 'Fill in the required fields before testing the connection',
 };
 
 export default { zh, en };

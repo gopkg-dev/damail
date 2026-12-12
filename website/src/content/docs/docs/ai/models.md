@@ -7,6 +7,8 @@ AI features in DaMail are **off by default**, and there is no DaMail cloud servi
 
 Go to **AI → Models**. Setup has two steps: add a **channel** (provider + endpoint + key), then pick **models** for each feature.
 
+Instance administrators manage model channels. Automatic analysis is off for new members. **AI → Mail analysis** shows members the default channel name, provider and endpoint hostname before they opt in. Keys, headers and full endpoint paths stay private.
+
 ## Add a channel
 
 Click **Add channel**:

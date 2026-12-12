@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { requireSession, type AppEnv } from '../auth/index.js';
+import { requireAdmin, requireSession, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts, mcpAuthorizations } from '../db/schema.js';
@@ -14,7 +14,7 @@ import { L } from '../i18n/index.js';
 /** 网页上查看和撤销 MCP OAuth 授权（只允许网页登录态） */
 export const mcpOAuthAdminRoutes = new Hono<AppEnv>()
   .use(requireSession())
-  .get('/mcp-oauth', (c) => {
+  .get('/mcp-oauth', requireAdmin(), (c) => {
     const o = config.mcpOAuth;
     return c.json({
       enabled: o.enabled,
@@ -29,7 +29,7 @@ export const mcpOAuthAdminRoutes = new Hono<AppEnv>()
     });
   })
   // 保存网页设置：立即生效，不需要重启
-  .put('/mcp-oauth/settings', async (c) => {
+  .put('/mcp-oauth/settings', requireAdmin(), async (c) => {
     try {
       const next = await saveMcpOAuthSettings(await c.req.json());
       audit(`user:${c.var.auth.userId}`, 'mcp_oauth.settings', {
@@ -46,7 +46,7 @@ export const mcpOAuthAdminRoutes = new Hono<AppEnv>()
     }
   })
   // 读取 CIMD 客户端元数据文档，添加客户端前确认名称和回调地址
-  .post('/mcp-oauth/inspect-client', async (c) => {
+  .post('/mcp-oauth/inspect-client', requireAdmin(), async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { clientId?: unknown; proxyId?: unknown };
     if (typeof body.clientId !== 'string') return c.json({ error: L('请填写 Client ID', 'Enter the Client ID') }, 400);
     const proxyId = typeof body.proxyId === 'number' ? body.proxyId : null;
@@ -61,10 +61,10 @@ export const mcpOAuthAdminRoutes = new Hono<AppEnv>()
     const rows = await db
       .select()
       .from(mcpAuthorizations)
-      .where(or(isNull(mcpAuthorizations.revokedAt), gt(mcpAuthorizations.revokedAt, new Date(Date.now() - 30 * 86_400_000))))
+      .where(and(eq(mcpAuthorizations.userId, c.var.auth.userId), or(isNull(mcpAuthorizations.revokedAt), gt(mcpAuthorizations.revokedAt, new Date(Date.now() - 30 * 86_400_000)))))
       .orderBy(desc(mcpAuthorizations.createdAt))
       .limit(200);
-    const names = new Map((await db.select({ id: accounts.id, email: accounts.email }).from(accounts)).map((a) => [a.id, a.email]));
+    const names = new Map((await db.select({ id: accounts.id, email: accounts.email }).from(accounts).where(eq(accounts.userId, c.var.auth.userId))).map((a) => [a.id, a.email]));
     return c.json(
       rows.map((r) => ({
         id: r.id,
@@ -82,7 +82,7 @@ export const mcpOAuthAdminRoutes = new Hono<AppEnv>()
   .delete('/mcp-authorizations/:id', async (c) => {
     const id = Number(c.req.param('id'));
     const row = await db.query.mcpAuthorizations.findFirst({
-      where: and(eq(mcpAuthorizations.id, id), isNull(mcpAuthorizations.revokedAt)),
+      where: and(eq(mcpAuthorizations.userId, c.var.auth.userId), eq(mcpAuthorizations.id, id), isNull(mcpAuthorizations.revokedAt)),
     });
     if (!row) return c.json({ error: L('授权不存在或已撤销', 'Authorization not found or already revoked') }, 404);
     await revokeGrant(row.grantId, 'user');

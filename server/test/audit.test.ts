@@ -3,7 +3,7 @@
  * 只有网页登录态能查看，按保留天数清理。审计写入是异步的，断言前轮询等待。
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { Browser, mcp, callTool, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;

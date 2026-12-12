@@ -12,7 +12,8 @@ import { stripNul } from '../lib/strip-nul.js';
 import { OutboundError, safeRequest } from '../lib/safe-fetch.js';
 import { ActionError } from './actions.js';
 import { createDraft, queueDraft } from './drafts.js';
-import { inScope, type Scope } from './mail.js';
+import type { Scope } from './mail.js';
+import { accountScopeSql } from './tenancy.js';
 import { L } from '../i18n/index.js';
 
 /**
@@ -175,7 +176,7 @@ export async function querySubscriptions(
   const filter = opts.filter ?? 'all';
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 300);
   const offset = Math.max(opts.offset ?? 0, 0);
-  const scopeCond = scope.accountIds ? (scope.accountIds.length ? sql`AND m.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`) : sql``;
+  const scopeCond = !scope.system ? (scope.accountIds.length ? sql`AND m.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`) : sql``;
   // 排序：默认按封数从多到少；同值时按最近一封、再按 list_key，保证翻页稳定
   const dir = opts.order === 'asc' ? sql`ASC` : sql`DESC`;
   const sortExpr = opts.sort === 'openRate' ? sql`(count - unread)::float / nullif(count, 0)` : opts.sort === 'lastDate' ? sql`last_date` : sql`count`;
@@ -316,8 +317,8 @@ function parseMailto(uri: string) {
 }
 
 export async function unsubscribe(auth: AuthContext, messageId: number): Promise<UnsubscribeResult> {
-  const [found] = await db.select().from(messages).where(eq(messages.id, messageId));
-  if (!found || !inScope(auth.scope, found.accountId)) throw new ActionError(L('邮件不存在', 'Message not found'), 404);
+  const [found] = await db.select().from(messages).where(and(eq(messages.id, messageId), accountScopeSql(sql`${messages.accountId}`, auth.scope)));
+  if (!found) throw new ActionError(L('邮件不存在', 'Message not found'), 404);
   const [m] = await ensureListInfo([found]);
   const info = m!.listInfo ?? {};
   if (!hasUnsubscribe(info)) throw new ActionError(L('这封邮件没有提供退订方式', 'This message does not offer a way to unsubscribe'));

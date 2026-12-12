@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { and, eq } from 'drizzle-orm';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -121,7 +121,7 @@ before(async () => {
   const { encryptChannelConfig } = await import('../src/services/notify.js');
   const [ch] = await env.db
     .insert(env.schema.channels)
-    .values({
+    .values({ userId: env.users.alice.id,
       name: 'test',
       type: 'dingtalk',
       configEnc: encryptChannelConfig({ webhook: 'http://127.0.0.1:9/robot' }),
@@ -132,9 +132,9 @@ before(async () => {
   // 一条匹配所有 TikTok 邮件的规则（推送到另一个渠道，不碰 IMAP）：垃圾邮件里不应执行
   const [ruleCh] = await env.db
     .insert(env.schema.channels)
-    .values({ name: 'rule', type: 'dingtalk', configEnc: encryptChannelConfig({ webhook: 'http://127.0.0.1:9/robot' }), events: [] })
+    .values({ userId: env.users.alice.id, name: 'rule', type: 'dingtalk', configEnc: encryptChannelConfig({ webhook: 'http://127.0.0.1:9/robot' }), events: [] })
     .returning();
-  await env.db.insert(env.schema.rules).values({
+  await env.db.insert(env.schema.rules).values({ userId: env.users.alice.id,
     name: 'tiktok',
     conditions: [{ field: 'from', op: 'contains', value: 'tiktok' }],
     actions: [{ type: 'notify', channelId: ruleCh!.id }],
@@ -184,7 +184,7 @@ describe('垃圾邮件里的验证码', () => {
   });
 
   test('验证码分类的数量和列表算上垃圾邮件，其他分类不算', async () => {
-    const scope = { accountIds: null };
+    const scope = { system: true as const };
     const stats = await mailMod.getStats(scope);
     assert.equal(stats.categories.verification?.total, 2, '收件箱 1 封 + 垃圾邮件 1 封');
     assert.equal(stats.categories.marketing, undefined, '垃圾邮件里的营销邮件不算');
@@ -196,7 +196,7 @@ describe('垃圾邮件里的验证码', () => {
   });
 
   test('垃圾邮件视图集中列出所有邮箱的垃圾邮件，「全部邮件」不含', async () => {
-    const scope = { accountIds: null };
+    const scope = { system: true as const };
     const stats = await mailMod.getStats(scope);
     assert.equal(stats.junkTotal, 2);
     const junk = await mailMod.listThreads({ scope, view: 'junk' });
@@ -208,7 +208,7 @@ describe('垃圾邮件里的验证码', () => {
 
   test('按会话移回收件箱只处理垃圾邮件里的邮件', async () => {
     const { threadMessageIds } = await import('../src/services/actions.js');
-    const scope = { accountIds: null };
+    const scope = { system: true as const };
     const junk = await addMessage(junkId, '111111 es tu código de verificación');
     const inbox = await addMessage(inboxId, '222222 es tu código de verificación');
     assert.deepEqual(await threadMessageIds(scope, [junk.threadId], 'inbox'), [junk.id]);

@@ -15,10 +15,10 @@ export const CHANGELOG_PATH = '/settings/changelog';
  *   第一次使用（本机还没记录）也不提示。
  * - GitHub 上发布了比当前更新的正式版本时，提示一次「有新版本 vX」。
  */
-export function useUpdateNotice() {
+export function useUpdateNotice(isAdmin: boolean) {
   const { notification } = App.useApp();
   const navigate = useNavigate();
-  const next = useNewRelease();
+  const next = useNewRelease(isAdmin);
 
   const open = (key: string, title: string, description: string) =>
     notification.open({
@@ -41,6 +41,7 @@ export function useUpdateNotice() {
     });
 
   useEffect(() => {
+    if (!isAdmin) return;
     const tag = RELEASE.tag;
     if (!tag) return;
     let seen: string | null = null;
@@ -52,7 +53,7 @@ export function useUpdateNotice() {
     }
     if (!seen || seen === tag) return;
     open('damail-updated', t.about.updatedTitle(tag), t.about.updatedDesc);
-  }, []);
+  }, [isAdmin]);
 
   // GitHub 上有更新的正式版本：每个版本每台设备提示一次，之后只在设置图标和「更新日志」上挂红点
   useEffect(() => {

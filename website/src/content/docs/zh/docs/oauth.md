@@ -60,6 +60,6 @@ curl -s https://mail.example.com/.well-known/oauth-authorization-server
 
 ## 已知限制
 
-- DaMail 目前是单租户：所有网页用户都能看到全部邮箱。OAuth 授权按用户和邮箱范围隔离，但不同 DaMail 用户之间没有数据隔离
+- OAuth 授权绑定到当前登录的 DaMail 账户及其选定邮箱。授权页只显示该账户拥有的邮箱，管理员同样受此限制。
 - 限流计数在内存里，只适用于单实例部署
 - 客户端元数据文档会被缓存，修改后最多 1 小时生效（重启服务立即生效）

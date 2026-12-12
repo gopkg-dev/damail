@@ -13,7 +13,8 @@ import { audit } from '../lib/audit.js';
 import { bus } from '../lib/events.js';
 import { ActionError } from './actions.js';
 import { parseRaw, readRaw } from './ingest.js';
-import { inScope } from './mail.js';
+import { lockGrantedAccounts, mailboxGrant } from './mailbox-access.js';
+import { accountScopeSql } from './tenancy.js';
 import { emitDraftEvent } from './notify.js';
 import { dateTimeFormat, L } from '../i18n/index.js';
 
@@ -261,14 +262,15 @@ function publish(d: Pick<Draft, 'id' | 'accountId' | 'status'>) {
 }
 
 async function loadAccount(auth: AuthContext, accountId: number | undefined): Promise<Account> {
+  const allowed = accountScopeSql(sql`${accounts.id}`, auth.scope);
   let id = accountId;
   if (!id) {
-    const list = (await db.select({ id: accounts.id }).from(accounts)).filter((a) => inScope(auth.scope, a.id));
+    const list = await db.select({ id: accounts.id }).from(accounts).where(allowed).limit(2);
     if (list.length !== 1) throw new ActionError(L('请指定发件账户 accountId', 'Specify the sending account (accountId)'));
     id = list[0]!.id;
   }
-  const account = await db.query.accounts.findFirst({ where: eq(accounts.id, id) });
-  if (!account || !inScope(auth.scope, account.id)) throw new ActionError(L('发件账户不存在或无权使用', 'Sending account not found or not allowed'), 404);
+  const account = await db.query.accounts.findFirst({ where: and(eq(accounts.id, id), allowed) });
+  if (!account) throw new ActionError(L('发件账户不存在或无权使用', 'Sending account not found or not allowed'), 404);
   return account;
 }
 
@@ -277,8 +279,8 @@ export async function createDraft(auth: AuthContext, input: DraftCreateInput, so
   let msg: Message | undefined;
   if (data.mode !== 'new') {
     if (!data.sourceMessageId) throw new ActionError(L('回复或转发需要提供 sourceMessageId', 'Replying or forwarding requires sourceMessageId'));
-    msg = await db.query.messages.findFirst({ where: eq(messages.id, data.sourceMessageId) });
-    if (!msg || !inScope(auth.scope, msg.accountId)) throw new ActionError(L('原邮件不存在或无权访问', 'Original message not found or not accessible'), 404);
+    msg = await db.query.messages.findFirst({ where: and(eq(messages.id, data.sourceMessageId), accountScopeSql(sql`${messages.accountId}`, auth.scope)) });
+    if (!msg) throw new ActionError(L('原邮件不存在或无权访问', 'Original message not found or not accessible'), 404);
   }
   const account = await loadAccount(auth, data.accountId ?? msg?.accountId);
 
@@ -316,6 +318,7 @@ export async function createDraft(auth: AuthContext, input: DraftCreateInput, so
   let draft: Draft;
   try {
     draft = await db.transaction(async (tx) => {
+      await lockDraftAccounts(tx, auth, msg ? [account.id, msg.accountId] : [account.id], auth.scopes.includes('draft') ? 'draft' : 'send');
       const [row] = await tx.insert(drafts).values(values).returning();
       createdId = row!.id;
       if (!msg || data.mode !== 'forward') return row!;
@@ -354,8 +357,8 @@ export function ownsDraft(auth: AuthContext, d: Pick<Draft, 'createdByKeyId' | '
 }
 
 async function loadOwned(auth: AuthContext, id: number): Promise<Draft> {
-  const d = await db.query.drafts.findFirst({ where: eq(drafts.id, id) });
-  if (!d || !inScope(auth.scope, d.accountId)) throw new ActionError(L('草稿不存在或无权访问', 'Draft not found or not accessible'), 404);
+  const d = await getDraft(auth, id);
+  if (!d) throw new ActionError(L('草稿不存在或无权访问', 'Draft not found or not accessible'), 404);
   if (!ownsDraft(auth, d))
     throw new ActionError(
       auth.kind === 'oauth'
@@ -366,8 +369,22 @@ async function loadOwned(auth: AuthContext, id: number): Promise<Draft> {
   return d;
 }
 
-/** OAuth 客户端直接发信的频率上限（按授权统计最近一小时入队 / 已发出的数量） */
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function lockDraftAccounts(tx: Tx, auth: AuthContext, ids: number[], permission: 'send' | 'draft') {
+  const allowed = await lockGrantedAccounts(tx, mailboxGrant(auth), ids, permission);
+  if (allowed.length !== new Set(ids).size) throw new ActionError('not found', 404);
+}
+
+/** 草稿可能改换发件邮箱，先按顺序锁住新旧邮箱，再复核草稿仍在原邮箱且凭证仍可写。 */
+async function writeDraft<T>(auth: AuthContext, d: Draft, write: (tx: Tx) => Promise<T>, nextId = d.accountId, permission: 'draft' | 'send' = 'draft') {
+  return db.transaction(async (tx) => {
+    await lockDraftAccounts(tx, auth, [d.accountId, nextId], permission);
+    const [current] = await tx.select().from(drafts).where(eq(drafts.id, d.id)).for('update');
+    if (!current || current.accountId !== d.accountId || !ownsDraft(auth, current)) throw new ActionError('not found', 404);
+    return write(tx);
+  });
+}
 
 /**
  * OAuth 直接发信的每小时配额。要在入队的同一个事务里调用：
@@ -406,14 +423,12 @@ async function assertOAuthSendQuota(auth: AuthContext, tx: Tx) {
 }
 
 export async function getDraft(auth: AuthContext, id: number) {
-  const d = await db.query.drafts.findFirst({ where: eq(drafts.id, id) });
-  if (!d || !inScope(auth.scope, d.accountId)) return null;
-  return d;
+  return await db.query.drafts.findFirst({ where: and(eq(drafts.id, id), accountScopeSql(sql`${drafts.accountId}`, auth.scope)) }) ?? null;
 }
 
 export async function listDrafts(auth: AuthContext, opts: { status?: string[]; threadId?: string; limit?: number } = {}) {
   const conds: SQL[] = [];
-  if (auth.scope.accountIds) conds.push(auth.scope.accountIds.length ? inArray(drafts.accountId, auth.scope.accountIds) : sql`false`);
+  if (!auth.scope.system) conds.push(auth.scope.accountIds.length ? inArray(drafts.accountId, auth.scope.accountIds) : sql`false`);
   if (opts.status?.length) conds.push(inArray(drafts.status, opts.status));
   if (opts.threadId) conds.push(eq(drafts.threadId, opts.threadId));
   return db
@@ -495,11 +510,11 @@ export async function updateDraft(auth: AuthContext, id: number, patch: DraftPat
   if (d.status === 'failed' || d.status === 'rejected') Object.assign(set, { status: 'draft', error: null });
   // 状态和版本号都要和读到的一致：避免检查之后草稿已被批准入队、修改却仍然写进待发送的邮件；
   // 也避免读到之后被别的请求改过（比如换了发件账户），这次保存却在不知情的情况下成功
-  const [row] = await db
+  const [row] = await writeDraft(auth, d, (tx) => tx
     .update(drafts)
     .set({ ...set, revision: bumpRevision() })
     .where(and(eq(drafts.id, id), eq(drafts.status, d.status), eq(drafts.revision, d.revision)))
-    .returning();
+    .returning(), nextAccount?.id);
   if (!row) throw draftChanged();
   publish(row);
   return row;
@@ -518,11 +533,14 @@ export async function addAttachment(auth: AuthContext, id: number, file: { name:
     );
   const att = await saveAttachment(id, file.name, file.type, file.content);
   // 用 SQL 原子追加，同时上传多个文件时不会互相覆盖
-  const [row] = await db
+  const [row] = await writeDraft(auth, d, (tx) => tx
     .update(drafts)
     .set({ attachments: sql`${drafts.attachments} || ${JSON.stringify([att])}::jsonb`, revision: bumpRevision(), updatedAt: new Date() })
     .where(and(eq(drafts.id, id), inArray(drafts.status, EDITABLE_STATUSES)))
-    .returning();
+    .returning()).catch(async (err) => {
+    await rm(path.join(config.uploadDir, att.path), { force: true });
+    throw err;
+  });
   if (!row) {
     await rm(path.join(config.uploadDir, att.path), { force: true });
     throw new ActionError(L('当前状态不能修改附件', 'Attachments cannot be changed in the current state'), 409);
@@ -536,11 +554,11 @@ export async function removeAttachment(auth: AuthContext, id: number, index: num
   if (!EDITABLE.has(d.status)) throw new ActionError(L('当前状态不能修改附件', 'Attachments cannot be changed in the current state'), 409);
   const att = d.attachments[index];
   if (!att) throw new ActionError(L('附件不存在', 'Attachment not found'), 404);
-  const [row] = await db
+  const [row] = await writeDraft(auth, d, (tx) => tx
     .update(drafts)
     .set({ attachments: d.attachments.filter((_, i) => i !== index), revision: bumpRevision(), updatedAt: new Date() })
     .where(and(eq(drafts.id, id), eq(drafts.status, d.status), eq(drafts.revision, d.revision)))
-    .returning();
+    .returning());
   if (!row) throw draftChanged();
   await rm(path.join(config.uploadDir, att.path), { force: true });
   publish(row);
@@ -551,10 +569,17 @@ export async function deleteDraft(auth: AuthContext, id: number) {
   const d = await loadOwned(auth, id);
   if (d.status === 'queued' || d.status === 'sending')
     throw new ActionError(L('邮件正在发送队列中，请先撤销', 'The message is in the send queue; undo it first'), 409);
-  await db.delete(drafts).where(eq(drafts.id, id));
-  await rm(path.join(config.uploadDir, String(id)), { recursive: true, force: true });
+  const removed = await writeDraft(auth, d, (tx) => tx.delete(drafts)
+    .where(and(eq(drafts.id, id), eq(drafts.status, d.status), eq(drafts.revision, d.revision))));
+  if (!removed.rowCount) throw draftChanged();
+  await removeDraftFiles(id);
   audit(actorOf(auth), 'draft.delete', { accountId: d.accountId, target: `draft:${id}` });
   publish({ ...d, status: 'deleted' });
+}
+
+/** 删除草稿或其所属用户后清理本地附件。 */
+export async function removeDraftFiles(id: number) {
+  await rm(path.join(config.uploadDir, String(id)), { recursive: true, force: true });
 }
 
 async function checkSendable(d: Draft) {
@@ -570,11 +595,11 @@ export async function submitDraft(auth: AuthContext, id: number, note?: string) 
   if (!['draft', 'failed', 'rejected'].includes(d.status))
     throw new ActionError(L(`当前状态（${d.status}）不能提交审批`, `Cannot submit for approval in the current state (${d.status})`), 409);
   await checkSendable(d);
-  const [row] = await db
+  const [row] = await writeDraft(auth, d, (tx) => tx
     .update(drafts)
     .set({ status: 'pending', error: null, note: note ?? d.note, updatedAt: new Date() })
-    .where(and(eq(drafts.id, id), eq(drafts.status, d.status)))
-    .returning();
+    .where(and(eq(drafts.id, id), eq(drafts.status, d.status), eq(drafts.revision, d.revision)))
+    .returning());
   if (!row) throw draftChanged();
   audit(actorOf(auth), 'draft.submit', { accountId: d.accountId, target: `draft:${id}` });
   publish(row!);
@@ -599,7 +624,7 @@ export async function queueDraft(auth: AuthContext, id: number, opts: { delaySec
   // 定时时间已过（例如在页面上停留太久）就按正常的撤销窗口发送
   const sendAt = opts.sendAt && opts.sendAt.getTime() > Date.now() ? opts.sendAt : new Date(Date.now() + (opts.delaySec ?? config.sendDelaySec) * 1000);
   // 配额检查和入队放在同一个事务里
-  const row = await db.transaction(async (tx) => {
+  const row = await writeDraft(auth, d, async (tx) => {
     await assertOAuthSendQuota(auth, tx);
     const [queued] = await tx
       .update(drafts)
@@ -607,7 +632,7 @@ export async function queueDraft(auth: AuthContext, id: number, opts: { delaySec
       .where(and(eq(drafts.id, id), eq(drafts.status, d.status), eq(drafts.revision, d.revision)))
       .returning();
     return queued;
-  });
+  }, d.accountId, 'send');
   if (!row) throw new ActionError(L('草稿状态已变化，请刷新后重试', 'The draft has changed; refresh and try again'), 409);
   audit(actorOf(auth), d.status === 'pending' ? 'draft.approve' : 'draft.send', {
     accountId: d.accountId,
@@ -624,12 +649,12 @@ export async function queueDraft(auth: AuthContext, id: number, opts: { delaySec
 }
 
 export async function cancelDraft(auth: AuthContext, id: number) {
-  await loadOwned(auth, id);
-  const [row] = await db
+  const d = await loadOwned(auth, id);
+  const [row] = await writeDraft(auth, d, (tx) => tx
     .update(drafts)
     .set({ status: 'draft', sendAt: null, updatedAt: new Date() })
-    .where(and(eq(drafts.id, id), eq(drafts.status, 'queued')))
-    .returning();
+    .where(and(eq(drafts.id, id), eq(drafts.status, 'queued'), eq(drafts.revision, d.revision)))
+    .returning());
   if (!row) throw new ActionError(L('邮件已开始发送，无法撤销', 'Sending has already started and cannot be undone'), 409);
   audit(actorOf(auth), 'draft.cancel', { accountId: row.accountId, target: `draft:${id}` });
   publish(row);
@@ -639,11 +664,11 @@ export async function cancelDraft(auth: AuthContext, id: number) {
 export async function rejectDraft(auth: AuthContext, id: number, reason?: string) {
   const d = await loadOwned(auth, id);
   if (d.status !== 'pending') throw new ActionError(L('只能拒绝待审批的邮件', 'Only mail awaiting approval can be rejected'), 409);
-  const [row] = await db
+  const [row] = await writeDraft(auth, d, (tx) => tx
     .update(drafts)
     .set({ status: 'rejected', error: reason || L('已被用户拒绝', 'Rejected by the user'), updatedAt: new Date() })
-    .where(and(eq(drafts.id, id), eq(drafts.status, 'pending')))
-    .returning();
+    .where(and(eq(drafts.id, id), eq(drafts.status, 'pending'), eq(drafts.revision, d.revision)))
+    .returning());
   if (!row) throw draftChanged();
   audit(actorOf(auth), 'draft.reject', { accountId: d.accountId, target: `draft:${id}`, detail: { reason } });
   publish(row!);

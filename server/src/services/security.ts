@@ -106,7 +106,7 @@ async function isFirstContact(m: Message): Promise<boolean> {
   const [prior] = await db
     .select({ id: messages.id })
     .from(messages)
-    .where(and(not(eq(messages.id, m.id)), lt(messages.date, m.date), sql`lower(${messages.fromAddress}) = lower(${m.fromAddress})`))
+    .where(and(sql`${messages.accountId} IN (SELECT a.id FROM accounts a WHERE a.user_id = (SELECT owner.user_id FROM accounts owner WHERE owner.id = ${m.accountId}))`, not(eq(messages.id, m.id)), lt(messages.date, m.date), sql`lower(${messages.fromAddress}) = lower(${m.fromAddress})`))
     .limit(1);
   return !prior;
 }

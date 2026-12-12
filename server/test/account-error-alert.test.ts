@@ -2,7 +2,7 @@
  * 账户异常通知去重（sync/status.ts 的 StatusReporter）。只统计排进队列的 notify 任务，不真正投递。
  */
 import assert from 'node:assert/strict';
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from './tenant-test.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { setup, type Env } from './helpers.js';
 
@@ -16,7 +16,7 @@ before(async () => {
   const { encryptChannelConfig } = await import('../src/services/notify.js');
   const [ch] = await env.db
     .insert(env.schema.channels)
-    .values({
+    .values({ userId: env.users.alice.id,
       name: 'test',
       type: 'dingtalk',
       configEnc: encryptChannelConfig({ webhook: 'http://127.0.0.1:9/robot' }),

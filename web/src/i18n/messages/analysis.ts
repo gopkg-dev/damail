@@ -1,4 +1,5 @@
 const zh = {
+  destination: '启用自动分析或手动分析时，邮件将发送到管理员配置的以下服务',
   capabilities: ['分类', '优先级', '摘要', '是否需回复', '验证码', '金额', '截止日期', '物流单号', '待办事项'],
   loadFailed: '加载失败',
   queued: (n: string) => `已加入队列：${n} 封，分析完成后列表会自动显示标签`,
@@ -41,6 +42,7 @@ const zh = {
 };
 
 const en: typeof zh = {
+  destination: 'Automatic and manual analysis send mail to this service configured by your administrator',
   capabilities: ['Category', 'Priority', 'Summary', 'Needs reply', 'Codes', 'Amounts', 'Due dates', 'Tracking numbers', 'To-dos'],
   loadFailed: 'Failed to load',
   queued: (n: string) => `Queued ${n} emails. Tags appear in the list once analysis finishes`,

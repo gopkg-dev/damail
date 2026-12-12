@@ -35,7 +35,7 @@ export function AccountOrderButton({ accounts, compact }: { accounts: Mailbox[];
       close();
       message.success(t.common.saved);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
+      if (e instanceof ApiError && (e.status === 409 || e.status === 404)) {
         await refresh();
         close();
       }

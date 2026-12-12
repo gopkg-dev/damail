@@ -34,6 +34,7 @@ AI agents get scoped, auditable access to it through MCP and a REST API.
 | | |
 |---|---|
 | **Mail** | IMAP IDLE push, Microsoft Graph, threading, cross-folder dedup, CJK-friendly search, rich-text compose, sending aliases, signatures, undo send, scheduled send |
+| **Teams** | Separate logins, private mailboxes per user, administrator-managed membership, OIDC/SCIM |
 | **Phishing detection (Beta)** | Checks mail offline by default, with optional AI analysis. Review alerts in the Risky view and confirm before opening flagged links. Legitimate mail can trigger warnings. |
 | **AI** | Mail analysis (category, priority, needs-reply, summary, extracted info), custom labels suggested from your mail, natural-language search, a chat assistant that cites sources, one-click translation, token usage and cost tracking |
 | **Automation** | Inbox rules with AI conditions and dry runs, notifications to Bark, WeCom, DingTalk, Feishu, Telegram or a webhook, daily and weekly reports, mail stats, awaiting-reply tracking, follow-up reminders |
@@ -56,11 +57,37 @@ If you already have a domain, pass it in:
 curl -fsSL https://damail.app/install.sh | DAMAIL_PUBLIC_URL=https://mail.example.com sh
 ```
 
-**Back up `damail/.env`.** Its `MASTER_KEY` encrypts your mailbox credentials. To upgrade, run the install command again; your `.env` is left as is, and database migrations run on startup.
+**Back up `damail/.env`.** Its `MASTER_KEY` encrypts your mailbox credentials. Before upgrading, also back up PostgreSQL and the `/data` volume. DaMail runs migrations on startup. [Backup and rollback steps](https://damail.app/docs/agent-operations/#upgrade-with-a-backup)
 
 The [quick start guide](https://damail.app/docs/quick-start/) covers installer options, manual setup with Docker Compose, HTTPS and reverse proxies.
 
+## Teams & multiple users
+
+Run one DaMail instance with an account for each person. Mailboxes and personal data are isolated, even from other administrators.
+
+**Single-user installs need no new configuration.** The upgrade assigns existing data to the first administrator automatically. With the existing `MASTER_KEY`, sign-in, API keys and OAuth grants continue to work.
+
+| Area | Administrator | Member |
+|---|---|---|
+| Mail and personal settings | Own mailboxes, rules, labels, notifications, reports, API keys and OAuth grants | Same, within their own account |
+| Members and identity | Add, disable and remove members, assign roles, reset eligible passwords, and configure OIDC and SCIM | Manage their own sign-in and linked identities |
+| Instance settings | Manage shared AI models and credentials, mail security, proxies, MCP OAuth and updates | Use shared features and select an existing proxy for their own mailboxes |
+
+| Account creation | When to use it |
+|---|---|
+| Admin creates accounts in Settings → Members | Small teams or accounts using local passwords. Members change the initial password on first sign-in. |
+| OIDC just-in-time (JIT) | Create an account on the first successful SSO sign-in. |
+| SCIM | Provision accounts before sign-in and disable them from a directory or HR platform. |
+
+For emergency access, run `docker compose exec app node dist/index.js admin recover <username>` on the server. It displays a temporary password once and requires a password change at sign-in.
+
+The server operator must be trusted. Mailbox credentials share one instance-wide `MASTER_KEY`. Run one `app` process per database. Mailbox scope caching is process-local. PostgreSQL `LISTEN/NOTIFY` tells the app to close affected live connections after CLI recovery or enabling break-glass protection.
+
+[Teams guide](https://damail.app/docs/teams/) · [SSO & SCIM](https://damail.app/docs/sso-scim/)
+
 ## Connect an AI agent
+
+On a shared instance, each member creates API keys or grants OAuth access from their own account. The agent can only access that member’s mailboxes within the granted scope.
 
 1. In DaMail, go to **Settings → API keys** and create a key.
 2. Choose its permissions (`read`, `organize`, `draft`, `send`, `automation`) and the mailboxes it can use.
@@ -106,13 +133,15 @@ Even with `send`, the MCP instructions tell agents to use `request_send` unless 
 
 The full documentation, in English and Chinese, is at **[damail.app](https://damail.app/docs/)**.
 
+Agents can use the [documentation index](https://damail.app/llms.txt) or download the [complete Markdown documentation](https://damail.app/llms-full.txt).
+
 | Topic | Pages |
 |---|---|
 | Getting started | [Introduction](https://damail.app/docs/) · [Quick start](https://damail.app/docs/quick-start/) · [Configuration](https://damail.app/docs/configuration/) · [Proxies](https://damail.app/docs/proxies/) · [Upgrading](https://damail.app/docs/upgrade/) |
-| Using DaMail | [Mailboxes](https://damail.app/docs/mailboxes/) · [Reading & sending](https://damail.app/docs/mail/) · [Subscriptions](https://damail.app/docs/subscriptions/) · [Search syntax](https://damail.app/docs/search/) |
+| Using DaMail | [Mailboxes](https://damail.app/docs/mailboxes/) · [Teams](https://damail.app/docs/teams/) · [SSO & SCIM](https://damail.app/docs/sso-scim/) · [Reading & sending](https://damail.app/docs/mail/) · [Subscriptions](https://damail.app/docs/subscriptions/) · [Search syntax](https://damail.app/docs/search/) |
 | AI features | [Models](https://damail.app/docs/ai/models/) · [Mail analysis](https://damail.app/docs/ai/analysis/) · [Labels](https://damail.app/docs/ai/labels/) · [AI search](https://damail.app/docs/ai/search/) · [Assistant](https://damail.app/docs/ai/assistant/) · [Translation](https://damail.app/docs/ai/translate/) · [Usage & cost](https://damail.app/docs/ai/usage/) |
 | Automation | [Inbox rules](https://damail.app/docs/automation/rules/) · [Notifications](https://damail.app/docs/automation/notifications/) · [Reports & stats](https://damail.app/docs/automation/reports/) · [Follow-ups](https://damail.app/docs/automation/follow-ups/) |
-| AI agents | [AI assistants](https://damail.app/docs/assistants/) · [MCP](https://damail.app/docs/mcp/) · [ChatGPT and OAuth](https://damail.app/docs/oauth/) · [REST API](https://damail.app/docs/rest-api/) |
+| AI agents | [AI assistants](https://damail.app/docs/assistants/) · [MCP](https://damail.app/docs/mcp/) · [ChatGPT and OAuth](https://damail.app/docs/oauth/) · [REST API](https://damail.app/docs/rest-api/) · [Agent operations guide](https://damail.app/docs/agent-operations/) |
 | Contributing | [Development](https://damail.app/docs/development/) · [Releasing](https://damail.app/docs/releasing/) |
 
 ## How it works

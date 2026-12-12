@@ -45,27 +45,27 @@ function PageFrame({ title, desc, scroll, children }: { title: string; desc: str
 }
 
 /** 请求记录页 */
-export function AiRequestsPage() {
+export function AiRequestsPage({ isAdmin }: { isAdmin: boolean }) {
   // 渠道下拉用已保存的渠道，和模型配置页共用同一份缓存
-  const settings = useQuery({ queryKey: ['ai-settings'], queryFn: () => api<AiSettings>('/api/admin/ai') });
+  const settings = useQuery({ queryKey: ['ai-settings'], queryFn: () => api<AiSettings>('/api/admin/ai'), enabled: isAdmin });
   return (
     <PageFrame title={t.aiUsage.requestsTitle} desc={t.aiUsage.requestsDesc}>
-      <AiRequests channels={settings.data?.channels ?? []} />
+      <AiRequests channels={isAdmin ? settings.data?.channels ?? [] : undefined} />
     </PageFrame>
   );
 }
 
 /** 用量统计页 */
-export function AiStatsPage() {
+export function AiStatsPage({ isAdmin }: { isAdmin: boolean }) {
   return (
     <PageFrame title={t.aiUsage.statsTitle} desc={t.aiUsage.statsDesc} scroll>
-      <AiStats />
+      <AiStats isAdmin={isAdmin} />
     </PageFrame>
   );
 }
 
 /** 请求：每一次模型调用的记录，最新的在前 */
-function AiRequests({ channels }: { channels: AiChannel[] }) {
+function AiRequests({ channels }: { channels?: AiChannel[] }) {
   const [filter, setFilter] = useState<Filter>({});
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
@@ -101,14 +101,16 @@ function AiRequests({ channels }: { channels: AiChannel[] }) {
           onChange={(v) => set({ model: v })}
           options={q.data?.models.map((m) => ({ value: m, label: m }))}
         />
-        <Select
-          allowClear
-          placeholder={t.aiUsage.allChannels}
-          style={{ width: 160 }}
-          value={filter.channelId}
-          onChange={(v) => set({ channelId: v })}
-          options={channels.map((c) => ({ value: c.id, label: c.name }))}
-        />
+        {channels && (
+          <Select
+            allowClear
+            placeholder={t.aiUsage.allChannels}
+            style={{ width: 160 }}
+            value={filter.channelId}
+            onChange={(v) => set({ channelId: v })}
+            options={channels.map((c) => ({ value: c.id, label: c.name }))}
+          />
+        )}
         <Select
           allowClear
           placeholder={t.aiUsage.allStatus}
@@ -205,7 +207,7 @@ const errorRate = (a: AiUsageAgg) => (a.requests ? Math.round((a.errors / a.requ
 const usageHint = (a: AiUsageAgg) => t.aiUsage.usageHint(a.requests, a.errors, num(a.inputTokens), num(a.outputTokens), formatCost(a.cost), seconds(a.avgMs));
 
 /** 统计：请求量、失败率、token 用量和耗时，按模型 / 用途 / 渠道拆分 */
-function AiStats() {
+function AiStats({ isAdmin }: { isAdmin: boolean }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const [days, setDays] = useState<AiStatsRange>(7);
@@ -259,18 +261,18 @@ function AiStats() {
               showIcon
               style={{ marginBottom: 16 }}
               title={t.aiUsage.unpriced(a.totals.unpriced)}
-              description={
+              description={isAdmin ? (
                 <>
                   {t.aiUsage.unpricedBefore}
                   <Link to="/ai/models">{t.aiUsage.unpricedLink}</Link>
                   {t.aiUsage.unpricedAfter}
                 </>
-              }
-              action={
+              ) : t.common.managedByAdmin}
+              action={isAdmin && (
                 <Button size="small" loading={recosting} onClick={recost}>
                   {t.aiUsage.recost}
                 </Button>
-              }
+              )}
             />
           )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>

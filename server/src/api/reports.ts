@@ -12,7 +12,7 @@ const kindParam = z.enum(['daily', 'weekly']).optional();
 /** 报告和看板汇总了所有邮箱，只限制到部分账户的 API Key 不能查看 */
 const allAccounts = () =>
   createMiddleware<AppEnv>(async (c, next) => {
-    if (c.var.auth.scope.accountIds)
+    if (!c.var.auth.scope.allAccounts && !c.var.auth.scope.system)
       throw new ActionError(
         L(
           '这里包含所有邮箱的统计，限定账户的 API Key 不能查看',

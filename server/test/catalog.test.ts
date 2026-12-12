@@ -2,7 +2,7 @@
  * 系统内置的分类和提示词（docs/labels.md 第二版）：代码里定义，启动时同步到数据库，只读，多语言。
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;

@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { requireSession, type AppEnv } from '../auth/index.js';
+import { lockVerifiedSession, requireAdmin, requireSession, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { toolCatalog } from '../mcp/server.js';
 import { db } from '../db/index.js';
@@ -10,14 +10,17 @@ import { decryptSecret, encryptSecret, generateApiKey, sha256 } from '../lib/cry
 import { syncEngine } from '../sync/engine.js';
 import { describeGraphError, graphJson } from '../sync/graph.js';
 import { testImapConnection } from '../sync/imap.js';
+import { closeAccountImapWriter } from '../sync/imap-writer.js';
 import { accountCredentials, type Credentials } from '../services/oauth.js';
 import { testSmtpConnection } from '../services/send.js';
 import { accountsUsingProxy, listProxies, proxyInput, proxyUrl, proxyUrlById, proxyValues, publicProxy, testProxy } from '../services/proxy.js';
 import { providers } from '../sync/providers.js';
 import { iconDomain, senderIcon } from '../services/sender-icons.js';
 import { L } from '../i18n/index.js';
+import { pruneAnalysisScope } from '../services/analysis-scope.js';
 import { removeAccountRaw } from '../services/raw-gc.js';
 import { accountOrder, saveAccountOrder } from '../services/account-order.js';
+import { invalidateAccounts, accountScopeSql } from '../services/tenancy.js';
 
 const sendAliasInput = z.object({
   email: z
@@ -112,10 +115,10 @@ export const adminRoutes = new Hono<AppEnv>()
   // 发件人品牌图标，查不到时前端显示名字首字母
   .get('/icons/:domain', async (c) => {
     const domain = iconDomain(c.req.param('domain'));
-    const headers = { 'content-security-policy': "default-src 'none'" };
+    const headers = { 'content-security-policy': "default-src 'none'", vary: 'Cookie' };
     if (!domain) return c.body(null, 404, { ...headers, 'cache-control': 'private, max-age=604800' });
     try {
-      const icon = await senderIcon(domain);
+      const icon = await senderIcon(c.var.auth.userId, domain);
       if (!icon) return c.body(null, 404, { ...headers, 'cache-control': 'private, max-age=86400' });
       return c.body(new Uint8Array(icon.body), 200, { ...headers, 'content-type': icon.type, 'cache-control': 'private, max-age=604800' });
     } catch {
@@ -124,15 +127,18 @@ export const adminRoutes = new Hono<AppEnv>()
   })
 
   .get('/accounts', async (c) => {
-    const rows = await db.select().from(accounts).orderBy(...accountOrder(c.var.auth.userId));
-    return c.json(rows.map(publicAccount));
+    const rows = await db.select().from(accounts).where(eq(accounts.userId, c.var.auth.userId)).orderBy(accounts.id);
+    const { ordered } = await accountOrder(db, c.var.auth.userId, rows);
+    return c.json(ordered.map(publicAccount));
   })
   .put('/accounts/order', async (c) => {
     const parsed = z.object({ ids: z.array(z.number().int().positive()) }).safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json(badRequest(parsed.error), 400);
     const { ids } = parsed.data;
     if (new Set(ids).size !== ids.length) return c.json({ error: L('邮箱不能重复', 'Duplicate mail accounts') }, 400);
-    if (!(await saveAccountOrder(c.var.auth.userId, ids))) {
+    const allowed = new Set(c.var.auth.scope.accountIds);
+    if (ids.some((id) => !allowed.has(id))) return c.json({ error: L('邮箱不存在，请重新排序', 'Account not found. Please reorder the list again.') }, 404);
+    if (!(await saveAccountOrder(ids))) {
       return c.json({ error: L('邮箱列表已变更，请重新排序', 'The account list has changed. Please reorder it again.') }, 409);
     }
     return c.json({ ok: true });
@@ -142,7 +148,8 @@ export const adminRoutes = new Hono<AppEnv>()
     // 编辑已有账户时可以不重新输入密码
     let creds: Credentials | undefined = body.secret ? { password: String(body.secret) } : undefined;
     if (!creds && body.id) {
-      const existing = await db.query.accounts.findFirst({ where: eq(accounts.id, Number(body.id)) });
+      const existing = await db.query.accounts.findFirst({ where: and(eq(accounts.id, Number(body.id)), eq(accounts.userId, c.var.auth.userId)) });
+      if (!existing) return c.json({ error: 'not found' }, 404);
       // Graph 账户没有 IMAP/SMTP，直接列文件夹试一下（代理按表单里当前选的）
       if (existing?.protocol === 'graph') {
         try {
@@ -194,8 +201,9 @@ export const adminRoutes = new Hono<AppEnv>()
     if (!normalized.ok) return c.json({ error: normalized.error }, 400);
     const [row] = await db
       .insert(accounts)
-      .values({ ...data, email: primaryEmail, aliases: normalized.aliases, secretEnc: encryptSecret(secret) })
+      .values({ ...data, userId: c.var.auth.userId, email: primaryEmail, aliases: normalized.aliases, secretEnc: encryptSecret(secret) })
       .returning();
+    invalidateAccounts(c.var.auth.userId);
     if (row!.enabled) syncEngine.startAccount(row!.id);
     return c.json(publicAccount(row!), 201);
   })
@@ -203,7 +211,7 @@ export const adminRoutes = new Hono<AppEnv>()
     const id = Number(c.req.param('id'));
     const parsed = accountUpdate.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json(badRequest(parsed.error), 400);
-    const existing = await db.query.accounts.findFirst({ where: eq(accounts.id, id) });
+    const existing = await db.query.accounts.findFirst({ where: and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId)) });
     if (!existing) return c.json({ error: 'not found' }, 404);
     const { secret, aliases, ...data } = parsed.data;
     const patch: Partial<typeof accounts.$inferInsert> = { ...data };
@@ -224,17 +232,19 @@ export const adminRoutes = new Hono<AppEnv>()
     // 等正在运行的同步退出，避免它覆盖重置后的进度。
     if (backfill) await syncEngine.stopAccount(id);
     const row = await db.transaction(async (tx) => {
-      const [updated] = await tx.update(accounts).set(patch).where(eq(accounts.id, id)).returning();
+      const [updated] = await tx.update(accounts).set(patch).where(and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId))).returning();
+      if (!updated) return;
       // Graph 的 lastUid 是本地 UID 分配计数器（nextUid），归零会让新导入的历史邮件撞上已有 UID，只能清 delta 游标。
       if (backfill) {
-        const reset = updated!.protocol === 'graph' ? { deltaLink: null } : { lastUid: 0, highestModseq: null, deltaLink: null };
+        const reset = updated.protocol === 'graph' ? { deltaLink: null } : { lastUid: 0, highestModseq: null, deltaLink: null };
         await tx.update(folders).set(reset).where(eq(folders.accountId, id));
       }
-      return updated!;
+      return updated;
     }).catch((err) => {
       if (backfill && existing.enabled) syncEngine.startAccount(id);
       throw err;
     });
+    if (!row) return c.json({ error: 'not found' }, 404);
     if (row.enabled) await syncEngine.restartAccount(id);
     else await syncEngine.stopAccount(id);
     return c.json(publicAccount(row));
@@ -245,14 +255,23 @@ export const adminRoutes = new Hono<AppEnv>()
     const parsed = z.object({ signatureHtml: z.string().max(2_000_000).nullable() }).safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json(badRequest(parsed.error), 400);
     const html = parsed.data.signatureHtml?.trim() || null;
-    const [row] = await db.update(accounts).set({ signatureHtml: html }).where(eq(accounts.id, id)).returning();
+    const [row] = await db.update(accounts).set({ signatureHtml: html }).where(and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId))).returning();
     if (!row) return c.json({ error: 'not found' }, 404);
     return c.json(publicAccount(row));
   })
   .delete('/accounts/:id', async (c) => {
     const id = Number(c.req.param('id'));
+    const existing = await db.query.accounts.findFirst({ where: and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId)) });
+    if (!existing) return c.json({ error: 'not found' }, 404);
     await syncEngine.stopAccount(id);
-    await db.delete(accounts).where(eq(accounts.id, id));
+    const removed = await db.transaction(async (tx) => {
+      const [row] = await tx.delete(accounts).where(and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId))).returning({ id: accounts.id });
+      if (row) await pruneAnalysisScope(tx, c.var.auth.userId);
+      return row;
+    });
+    if (!removed) return c.json({ error: 'not found' }, 404);
+    invalidateAccounts(c.var.auth.userId);
+    await closeAccountImapWriter(id);
     // 邮件记录随邮箱级联删除，原始邮件文件也一起删掉
     await removeAccountRaw(id).catch((err) => console.warn(`[raw] 删除邮箱 ${id} 的原始邮件失败`, err));
     return c.json({ ok: true });
@@ -261,10 +280,11 @@ export const adminRoutes = new Hono<AppEnv>()
     if (!config.syncEnabled) {
       return c.json({ error: L('同步已关闭（SYNC_ENABLED=false）', 'Sync is disabled (SYNC_ENABLED=false)') }, 409);
     }
-    const { count } = await syncEngine.syncAll();
+    const { count } = await syncEngine.syncAll(c.var.auth.scope);
     return c.json({ ok: true, count });
   })
-  .post('/accounts/:id/sync', (c) => {
+  .post('/accounts/:id/sync', async (c) => {
+    if (!await db.query.accounts.findFirst({ where: and(eq(accounts.id, Number(c.req.param('id'))), eq(accounts.userId, c.var.auth.userId)) })) return c.json({ error: 'not found' }, 404);
     if (!config.syncEnabled) {
       return c.json({ error: L('同步已关闭（SYNC_ENABLED=false）', 'Sync is disabled (SYNC_ENABLED=false)') }, 409);
     }
@@ -279,21 +299,24 @@ export const adminRoutes = new Hono<AppEnv>()
     const [row] = await db
       .update(folders)
       .set({ syncEnabled: body.data.syncEnabled })
-      .where(eq(folders.id, id))
+      .where(and(eq(folders.id, id), accountScopeSql(sql`${folders.accountId}`, c.var.auth.scope)))
       .returning({ id: folders.id, accountId: folders.accountId, syncEnabled: folders.syncEnabled });
     if (!row) return c.json({ error: 'not found' }, 404);
     if (body.data.syncEnabled) syncEngine.syncNow(row.accountId);
     return c.json(row);
   })
 
-  .get('/proxies', async (c) => c.json(await listProxies()))
-  .post('/proxies', async (c) => {
+  .get('/proxies', async (c) => {
+    const rows = await listProxies();
+    return c.json(c.var.auth.role === 'admin' ? rows : rows.map(({ id, name, protocol, host, port }) => ({ id, name, protocol, host, port })));
+  })
+  .post('/proxies', requireAdmin(), async (c) => {
     const parsed = proxyInput.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json(badRequest(parsed.error), 400);
     const [row] = await db.insert(proxies).values(proxyValues(parsed.data)).returning();
     return c.json(publicProxy(row!), 201);
   })
-  .patch('/proxies/:id', async (c) => {
+  .patch('/proxies/:id', requireAdmin(), async (c) => {
     const id = Number(c.req.param('id'));
     const parsed = proxyInput.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json(badRequest(parsed.error), 400);
@@ -304,7 +327,7 @@ export const adminRoutes = new Hono<AppEnv>()
     for (const a of await accountsUsingProxy(id)) if (a.enabled) await syncEngine.restartAccount(a.id);
     return c.json(publicProxy(row!));
   })
-  .delete('/proxies/:id', async (c) => {
+  .delete('/proxies/:id', requireAdmin(), async (c) => {
     const id = Number(c.req.param('id'));
     const using = await accountsUsingProxy(id);
     // 外键 ON DELETE SET NULL：删掉后这些邮箱改为直连
@@ -313,7 +336,7 @@ export const adminRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   })
   // 测试已保存的代理（id）或表单里还没保存的配置；编辑时密码留空就用已保存的
-  .post('/proxies/test', async (c) => {
+  .post('/proxies/test', requireAdmin(), async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const target = typeof body.target === 'string' && body.target ? body.target : 'imap.gmail.com:993';
     const id = Number(body.id) || null;
@@ -367,20 +390,26 @@ export const adminRoutes = new Hono<AppEnv>()
       })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json(badRequest(body.error), 400);
+    if (body.data.accountIds?.some((id) => !c.var.auth.scope.accountIds?.includes(id))) return c.json({ error: 'invalid_account_ids' }, 400);
     const key = generateApiKey();
-    const [row] = await db
-      .insert(apiKeys)
-      .values({
-        userId: c.var.auth.userId,
-        name: body.data.name,
-        prefix: key.slice(0, 10),
-        keyHash: sha256(key),
-        keyEnc: encryptSecret(key),
-        scopes: [...new Set(['read', ...body.data.scopes])],
-        accountIds: body.data.accountIds?.length ? body.data.accountIds : null,
-      })
-      .returning();
-    return c.json({ id: row!.id, name: row!.name, key }, 201);
+    const row = await db.transaction(async (tx) => {
+      if (!(await lockVerifiedSession(c, tx))) return undefined;
+      const [created] = await tx
+        .insert(apiKeys)
+        .values({
+          userId: c.var.auth.userId,
+          name: body.data.name,
+          prefix: key.slice(0, 10),
+          keyHash: sha256(key),
+          keyEnc: encryptSecret(key),
+          scopes: [...new Set(['read', ...body.data.scopes])],
+          accountIds: body.data.accountIds ?? null,
+        })
+        .returning();
+      return created;
+    });
+    if (!row) return c.json({ error: 'unauthorized' }, 401);
+    return c.json({ id: row.id, name: row.name, key }, 201);
   })
   // 轮转：名称、权限和账户范围不变，换一个新密钥，旧的立即失效
   .post('/api-keys/:id/rotate', async (c) => {
@@ -394,9 +423,11 @@ export const adminRoutes = new Hono<AppEnv>()
     return c.json({ id: row.id, name: row.name, key });
   })
   .delete('/api-keys/:id', async (c) => {
-    await db
+    const [row] = await db
       .update(apiKeys)
       .set({ revokedAt: new Date(), keyEnc: null })
-      .where(and(eq(apiKeys.id, Number(c.req.param('id'))), eq(apiKeys.userId, c.var.auth.userId)));
+      .where(and(eq(apiKeys.id, Number(c.req.param('id'))), eq(apiKeys.userId, c.var.auth.userId), isNull(apiKeys.revokedAt)))
+      .returning({ id: apiKeys.id });
+    if (!row) return c.json({ error: L('密钥不存在', 'Key not found') }, 404);
     return c.json({ ok: true });
   });

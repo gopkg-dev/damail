@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
-import { actorOf, requireAuth, requireScope, type AppEnv } from '../auth/index.js';
+import { actorOf, onSessionRevoked, requireAuth, requireScope, revalidateEventScope, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { audit, skipRequestAudit } from '../lib/audit.js';
+import { mailboxGrant } from '../services/mailbox-access.js';
 import { ActionError, deleteMessages, moveMessages, setFlags, setReplyDismissed, threadMessageIds } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { labelNames, listLabels, setMessageLabels, setThreadLabels } from '../services/labels.js';
@@ -33,6 +34,7 @@ import {
   getRaw,
   getStats,
   getThread,
+  inScope,
   listAccountsWithStats,
   listFolders,
   listThreads,
@@ -45,6 +47,7 @@ import { L, pickLocale } from '../i18n/index.js';
 import { addIgnored, isIgnoredSender, listIgnored, removeIgnored } from '../services/contacts.js';
 import { getAiConfig } from '../services/ai.js';
 import { enqueue } from '../services/jobs.js';
+import { resolveScope } from '../services/tenancy.js';
 
 const batchAction = z.object({
   ids: z.array(z.number().int()).min(1).max(1000),
@@ -98,7 +101,7 @@ const ignoreListRoutes = new Hono<AppEnv>()
   .use(requireScope('automation'))
   .use(async (c, next) => {
     // 忽略名单对所有邮箱生效，与 MCP 自动化工具保持相同限制。
-    if (c.var.auth.scope.accountIds)
+    if (!c.var.auth.scope.allAccounts && !c.var.auth.scope.system)
       throw new ActionError(
         L('忽略名单对所有邮箱生效，需要全部邮箱的访问权限', 'The ignore list affects all mailboxes and requires access to all accounts'),
         403,
@@ -204,7 +207,7 @@ export const v1Routes = new Hono<AppEnv>()
     if (await isIgnoredSender(msg.from.address)) {
       throw new ActionError(L('发件人在忽略名单里，不会送给 AI 分析', 'The sender is on the ignore list and is never sent to AI'));
     }
-    await enqueue('process_message', { messageId: msg.id, analyzeOnly: true, reanalyze: true });
+    await enqueue('process_message', { messageId: msg.id, analyzeOnly: true, reanalyze: true, grant: mailboxGrant(c.var.auth) });
     return c.json({ queued: true }, 202);
   })
   .get('/messages/:id/raw', async (c) => {
@@ -411,28 +414,54 @@ export const v1Routes = new Hono<AppEnv>()
   })
 
   .get('/events', (c) => {
-    const scope = c.var.auth.scope;
+    const { scope, userId } = c.var.auth;
+    const granted = scope.allAccounts ? null : scope.accountIds ?? [];
     return streamSSE(c, async (stream) => {
       const queue: HubEvent[] = [];
+      let closed = false;
       let wake: (() => void) | null = null;
       const unsubscribe = bus.subscribe((ev) => {
-        if (scope.accountIds && !scope.accountIds.includes(ev.accountId)) return;
-        queue.push(ev);
-        wake?.();
+        void (async () => {
+          if (closed || (granted && !granted.includes(ev.accountId))) return;
+          const fresh = await resolveScope(userId, granted);
+          if (closed || !inScope(fresh, ev.accountId)) return;
+          queue.push(ev);
+          wake?.();
+        })().catch(close);
       });
-      stream.onAbort(unsubscribe);
-      await stream.writeSSE({ event: 'ready', data: '{}' });
-      while (!stream.aborted) {
-        if (!queue.length) {
-          await Promise.race([new Promise<void>((r) => (wake = r)), stream.sleep(25_000)]);
-          wake = null;
+      const close = () => { closed = true; unsubscribe(); wake?.(); };
+      const unwatch = onSessionRevoked(c, () => { close(); stream.abort(); });
+      stream.onAbort(close);
+      c.req.raw.signal.addEventListener('abort', close, { once: true });
+      try {
+        if (!(await revalidateEventScope(c)) || closed) return;
+        await stream.writeSSE({ event: 'ready', data: '{}' });
+        while (!closed && !stream.aborted) {
+          if (!queue.length) {
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, 25_000);
+              timer.unref();
+              wake = () => { clearTimeout(timer); resolve(); };
+            });
+            wake = null;
+          }
+          if (closed || stream.aborted) break;
+          const fresh = await revalidateEventScope(c);
+          if (!fresh || closed || stream.aborted) break;
+          const visible = queue.splice(0).filter((ev) => inScope(fresh, ev.accountId));
+          if (!visible.length) {
+            await stream.writeSSE({ event: 'ping', data: '{}' });
+            continue;
+          }
+          for (const ev of visible) {
+            if (closed || stream.aborted) break;
+            await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
+          }
         }
-        if (!queue.length) {
-          await stream.writeSSE({ event: 'ping', data: '{}' });
-          continue;
-        }
-        for (const ev of queue.splice(0)) await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
+      } finally {
+        close();
+        unwatch();
+        c.req.raw.signal.removeEventListener('abort', close);
       }
-      unsubscribe();
     });
   });

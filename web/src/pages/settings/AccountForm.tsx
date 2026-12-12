@@ -71,10 +71,10 @@ function SectionTitle({ children }: { children: ReactNode }) {
   );
 }
 
-function OAuthProviderRow({ provider, onConfigure }: { provider: OAuthProvider; onConfigure: () => void }) {
+function OAuthProviderRow({ provider, onConfigure }: { provider: OAuthProvider; onConfigure?: () => void }) {
   const meta = OAUTH_META[provider];
   const cfg = useOAuthConfig(provider);
-  const ready = Boolean(cfg.data?.clientId && cfg.data.hasSecret);
+  const ready = Boolean(cfg.data?.configured);
   return (
     <div className="oauth-provider">
       <Flex align="center" gap={12}>
@@ -99,12 +99,12 @@ function OAuthProviderRow({ provider, onConfigure }: { provider: OAuthProvider; 
             <>
               <CheckCircleFilled style={{ color: 'var(--ant-color-success)' }} />
               <Typography.Text type="secondary">{t.accountForm.appConfigured(meta.consoleName)}</Typography.Text>
-              <Typography.Link onClick={onConfigure}>{t.accountForm.editConfig}</Typography.Link>
+              {onConfigure && <Typography.Link onClick={onConfigure}>{t.accountForm.editConfig}</Typography.Link>}
             </>
           ) : (
             <>
               <Typography.Text type="warning">{t.accountForm.needApp(meta.consoleName)}</Typography.Text>
-              <Typography.Link onClick={onConfigure}>{t.accountForm.configure}</Typography.Link>
+              {onConfigure ? <Typography.Link onClick={onConfigure}>{t.accountForm.configure}</Typography.Link> : <Typography.Text type="secondary">{t.common.managedByAdmin}</Typography.Text>}
             </>
           )}
         </Flex>
@@ -114,13 +114,13 @@ function OAuthProviderRow({ provider, onConfigure }: { provider: OAuthProvider; 
 }
 
 /** OAuth2 授权：Microsoft（Outlook / Microsoft 365）和 Google（Gmail / Workspace） */
-function OAuthPanel({ onConfigure }: { onConfigure: (provider: OAuthProvider) => void }) {
+function OAuthPanel({ onConfigure }: { onConfigure?: (provider: OAuthProvider) => void }) {
   return (
     <>
       <SectionTitle>{t.accountForm.pickAccountType}</SectionTitle>
       <Flex vertical gap={10}>
         {OAUTH_PROVIDERS.map((p) => (
-          <OAuthProviderRow key={p} provider={p} onConfigure={() => onConfigure(p)} />
+          <OAuthProviderRow key={p} provider={p} onConfigure={onConfigure && (() => onConfigure(p))} />
         ))}
       </Flex>
       <ol className="channel-steps" style={{ marginTop: 16, marginBottom: 0 }}>
@@ -166,7 +166,7 @@ function HistoryRange({ value = 90, onChange }: { value?: number; onChange?: (da
   );
 }
 
-export function AccountForm({ open, account, onClose }: { open: boolean; account: Account | null; onClose: () => void }) {
+export function AccountForm({ open, account, onClose, isAdmin }: { open: boolean; account: Account | null; onClose: () => void; isAdmin: boolean }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -176,6 +176,11 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<TestResult | null>(null);
+  // 结果显示在长表单底部，弹窗内容区可能需要滚动才能看到，测试完把它滚进可视区域
+  const resultRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (result) resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [result]);
   const providers = useQuery({ queryKey: ['providers'], queryFn: () => api<Provider[]>('/api/admin/providers') });
   const defaultPoll = useSyncDefaults().data?.pollIntervalSec;
   const providerId = Form.useWatch('provider', form);
@@ -244,15 +249,24 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
       values = await form.validateFields(['email', 'imapHost', 'imapPort', 'username', ...(account ? [] : ['secret'])]);
     } catch (err) {
       if (hitsAdvanced(err)) setAdvanced(true);
+      // 校验没过时也要有反馈：提示并定位到第一个出错的字段
+      const first = (err as { errorFields?: Array<{ name: (string | number)[] }> }).errorFields?.[0];
+      if (first) setTimeout(() => form.scrollToField(first.name, { behavior: 'smooth', block: 'center' }), 0);
+      message.warning(t.accountForm.testInvalid);
       return;
     }
     setTesting(true);
     setResult(null);
     try {
       const all = form.getFieldsValue(true);
-      setResult(await api<TestResult>('/api/admin/accounts/test', { method: 'POST', body: { ...all, ...values, id: account?.id } }));
+      const r = await api<TestResult>('/api/admin/accounts/test', { method: 'POST', body: { ...all, ...values, id: account?.id } });
+      setResult(r);
+      if (!r.ok) message.error(t.accountForm.connectFailed);
+      else if (r.smtp && !r.smtp.ok) message.warning(t.accountForm.smtpFailed(r.smtp.error));
+      else message.success(r.graph ? t.accountForm.graphOk(r.folders.length) : t.accountForm.imapOk(r.folders.length, r.idle));
     } catch (e) {
       setResult({ ok: false, error: (e as Error).message });
+      message.error(t.accountForm.connectFailed);
     } finally {
       setTesting(false);
     }
@@ -339,7 +353,7 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
         </div>
       )}
 
-      {!account && mode === 'oauth' && <OAuthPanel onConfigure={(p) => navigate(`/settings/oauth#${p}`)} />}
+      {!account && mode === 'oauth' && <OAuthPanel onConfigure={isAdmin ? (p) => navigate(`/settings/oauth#${p}`) : undefined} />}
       {/* 切到 OAuth2 时表单只隐藏不卸载，切回来填过的内容还在 */}
       <div style={{ display: direct || isOAuth ? undefined : 'none' }}>
         <Form
@@ -555,25 +569,27 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
             </div>
           </div>
 
-          {result &&
-            (result.ok ? (
-              <Flex vertical gap={8} style={{ marginTop: 16 }}>
-                <Alert
-                  type="success"
-                  showIcon
-                  title={result.graph ? t.accountForm.graphOk(result.folders.length) : t.accountForm.imapOk(result.folders.length, result.idle)}
-                />
-                {result.smtp && (
+          <div ref={resultRef}>
+            {result &&
+              (result.ok ? (
+                <Flex vertical gap={8} style={{ marginTop: 16 }}>
                   <Alert
-                    type={result.smtp.ok ? 'success' : 'warning'}
+                    type="success"
                     showIcon
-                    title={result.smtp.ok ? t.accountForm.smtpOk : t.accountForm.smtpFailed(result.smtp.error)}
+                    title={result.graph ? t.accountForm.graphOk(result.folders.length) : t.accountForm.imapOk(result.folders.length, result.idle)}
                   />
-                )}
-              </Flex>
-            ) : (
-              <Alert type="error" showIcon title={t.accountForm.connectFailed} description={result.error} style={{ marginTop: 16 }} />
-            ))}
+                  {result.smtp && (
+                    <Alert
+                      type={result.smtp.ok ? 'success' : 'warning'}
+                      showIcon
+                      title={result.smtp.ok ? t.accountForm.smtpOk : t.accountForm.smtpFailed(result.smtp.error)}
+                    />
+                  )}
+                </Flex>
+              ) : (
+                <Alert type="error" showIcon title={t.accountForm.connectFailed} description={result.error} style={{ marginTop: 16 }} />
+              ))}
+          </div>
         </Form>
       </div>
     </Modal>

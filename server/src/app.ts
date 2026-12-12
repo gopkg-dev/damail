@@ -1,3 +1,8 @@
+import { AdminOperationError } from './admin/operations.js';
+import { ssoRoutes } from './sso/routes.js';
+import { ssoAdminRoutes } from './sso/admin.js';
+import { scimRoutes } from './sso/scim.js';
+import { restrictTemporarySessions } from './auth/index.js';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -7,6 +12,7 @@ import { logger } from 'hono/logger';
 import { secureHeaders } from 'hono/secure-headers';
 import { ZodError } from 'zod';
 import { adminRoutes } from './api/admin.js';
+import { userRoutes } from './api/users.js';
 import { authRoutes } from './api/auth.js';
 import { automationAdminRoutes, channelListRoutes, rulesRoutes } from './api/automation.js';
 import { labelAdminRoutes } from './api/labels.js';
@@ -26,6 +32,7 @@ import { oauthRoutes as mcpOAuthRoutes } from './oauth/routes.js';
 import { ActionError } from './services/actions.js';
 import { AiQueueFullError } from './services/ai-limit.js';
 import { describeImapError } from './sync/imap.js';
+import { withTenant } from './services/tenant-context.js';
 
 const MB = 1024 * 1024;
 
@@ -35,7 +42,9 @@ const MB = 1024 * 1024;
  * 这两类接口和 MCP 放宽到 16 MB；其他接口 2 MB。
  */
 function requestBodyLimits(): MiddlewareHandler {
-  const onError = (c: Context) => c.json({ error: L('请求内容过大', 'Request body too large') }, 413);
+  const onError = (c: Context) => c.req.path.startsWith('/scim/')
+    ? c.json({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], status: '413', detail: 'Request body too large' }, 413, { 'Content-Type': 'application/scim+json' })
+    : c.json({ error: L('请求内容过大', 'Request body too large') }, 413);
   const upload = bodyLimit({ maxSize: config.maxAttachmentBytes + MB, onError });
   const draft = bodyLimit({ maxSize: 16 * MB, onError });
   const normal = bodyLimit({ maxSize: 2 * MB, onError });
@@ -51,9 +60,12 @@ function requestBodyLimits(): MiddlewareHandler {
 export function createApp() {
   const app = new Hono();
 
+  app.use('*', (_c, next) => withTenant({ accountIds: [] }, next));
   app.use('*', localeMiddleware);
+  app.use('*', restrictTemporarySessions());
   app.use('*', requestBodyLimits());
-  app.use('/api/*', logger());
+  // SSO 回调 query 包含授权码与 state，不写普通访问日志；业务审计仍保留结果。
+  app.use('/api/*', (c, next) => c.req.path.startsWith('/api/auth/sso/') ? next() : logger()(c, next));
   app.use('*', secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: undefined }));
 
   // 审计：开放接口每次调用都记录，网页后台记录写操作（规则见 lib/audit.ts）
@@ -62,7 +74,12 @@ export function createApp() {
   app.use('/oauth/*', auditRequests('oauth'));
 
   app.get('/healthz', (c) => c.json({ ok: true }));
+  app.use('/scim/*', auditRequests('api'));
+  app.route('/api/auth/sso', ssoRoutes);
+  app.route('/api/admin/sso', ssoAdminRoutes);
+  app.route('/scim/v2', scimRoutes);
   app.route('/api/auth', authRoutes);
+  app.route('/api/admin', userRoutes);
   app.route('/api/admin', adminRoutes);
   app.route('/api/admin', automationAdminRoutes);
   app.route('/api/admin', labelAdminRoutes);
@@ -84,7 +101,7 @@ export function createApp() {
   app.route('/api/admin', updateRoutes);
 
   app.onError((err, c) => {
-    if (err instanceof ActionError) return c.json({ error: err.message }, err.status);
+    if (err instanceof ActionError || err instanceof AdminOperationError) return c.json({ error: err.message }, err.status);
     if (err instanceof ZodError) return c.json({ error: err.issues[0]?.message ?? t().common.invalidParams }, 400);
     // AI 排队已满是暂时的，提示客户端稍后重试
     if (err instanceof AiQueueFullError) {
@@ -109,7 +126,7 @@ export function createApp() {
   else if (!config.webDist) {
     app.get('*', (c) => {
       const url = new URL(c.req.url);
-      if (/^\/(api|mcp|oauth|\.well-known)(\/|$)/.test(url.pathname)) return c.notFound();
+      if (/^\/(api|mcp|oauth|scim|\.well-known)(\/|$)/.test(url.pathname)) return c.notFound();
       return c.redirect(`${config.devWebUrl}${url.pathname}${url.search}`);
     });
   }

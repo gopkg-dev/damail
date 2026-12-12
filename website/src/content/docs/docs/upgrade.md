@@ -19,6 +19,8 @@ docker compose pull && docker compose up -d
 
 Database migrations run on startup. Back up the database before upgrading.
 
+The [agent operations guide](/docs/agent-operations/#upgrade-with-a-backup) covers a verified database, `/data` and `.env` backup, startup checks and restoring the matching database and image if you roll back.
+
 To pin a version, set it in `.env`:
 
 ```ini
@@ -26,6 +28,10 @@ DAMAIL_VERSION=v0.2.0
 ```
 
 See [GitHub Releases](https://github.com/gopkg-dev/damail/releases) for what changed in each version, or **Settings → About → Changelog** in the app.
+
+## Member security migration
+
+On startup, `0035_member_security` adds `security_events` and `users.unclaimed`. Earlier releases lack a complete sign-in history, so existing accounts count as claimed. Active members can link their own identities. Security history starts at upgrade. The first user and existing members keep their AI preferences. Automatic analysis starts off for new members. Verify migration logs, existing sessions and mailbox scopes after upgrading.
 
 ## Update notice
 

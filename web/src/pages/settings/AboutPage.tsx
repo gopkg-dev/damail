@@ -41,9 +41,9 @@ function useStars() {
 }
 
 /** 设置 · 关于：项目介绍、作者、版本，仓库地址填了以后显示 Star / 源码 / 反馈 */
-export function AboutPage() {
+export function AboutPage({ isAdmin }: { isAdmin: boolean }) {
   const stars = useStars();
-  const newRelease = useNewRelease();
+  const newRelease = useNewRelease(isAdmin);
   const authorUrl = `https://github.com/${AUTHOR.github}`;
 
   return (

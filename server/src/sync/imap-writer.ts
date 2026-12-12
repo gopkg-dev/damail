@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { accounts } from '../db/schema.js';
 import { accountCredentials } from '../services/oauth.js';
 import { proxyUrlById } from '../services/proxy.js';
+import { activeUser } from '../services/tenancy.js';
 import { createImapClient } from './imap.js';
 import { L } from '../i18n/index.js';
 
@@ -17,6 +18,7 @@ class AccountWriter {
   private client: ImapFlow | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private timer: NodeJS.Timeout | null = null;
+  private stopped = false;
 
   constructor(private readonly accountId: number) {}
 
@@ -24,6 +26,7 @@ class AccountWriter {
     const task = this.queue.then(async () => {
       if (this.timer) clearTimeout(this.timer);
       try {
+        if (this.stopped) throw new Error(L('账户已停止', 'Account stopped'));
         return await fn(await this.connect());
       } catch (err) {
         // 连接状态未知时直接丢弃，下次重新连接
@@ -31,7 +34,7 @@ class AccountWriter {
         this.client = null;
         throw err;
       } finally {
-        this.timer = setTimeout(() => void this.close(), IDLE_CLOSE_MS);
+        if (!this.stopped) this.timer = setTimeout(() => void this.close(), IDLE_CLOSE_MS);
       }
     });
     this.queue = task.catch(() => {});
@@ -41,18 +44,22 @@ class AccountWriter {
   private async connect(): Promise<ImapFlow> {
     if (this.client?.usable) return this.client;
     const account = await db.query.accounts.findFirst({ where: eq(accounts.id, this.accountId) });
-    if (!account) throw new Error(L('账户不存在', 'Account not found'));
+    if (!account || !await activeUser(account.userId)) throw new Error(L('账户不存在', 'Account not found'));
+    const credentials = await accountCredentials(account);
+    const proxy = await proxyUrlById(account.proxyId);
+    if (this.stopped) throw new Error(L('账户已停止', 'Account stopped'));
     const client = createImapClient({
       host: account.imapHost,
       port: account.imapPort,
       secure: account.imapSecure,
       username: account.username,
-      ...(await accountCredentials(account)),
-      proxy: await proxyUrlById(account.proxyId),
+      ...credentials,
+      proxy,
     });
     client.on('error', () => {});
-    await client.connect();
     this.client = client;
+    await client.connect();
+    if (this.stopped) throw new Error(L('账户已停止', 'Account stopped'));
     return client;
   }
 
@@ -60,6 +67,13 @@ class AccountWriter {
     const client = this.client;
     this.client = null;
     if (client) await client.logout().catch(() => client.close());
+  }
+
+  async stop() {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.client?.close();
+    await this.queue;
   }
 }
 
@@ -71,7 +85,12 @@ export function withImapWriter<T>(accountId: number, fn: (client: ImapFlow) => P
   return w.run(fn);
 }
 
+export async function closeAccountImapWriter(accountId: number) {
+  const writer = writers.get(accountId);
+  writers.delete(accountId);
+  await writer?.stop();
+}
+
 export async function closeImapWriters() {
-  await Promise.all([...writers.values()].map((w) => w.close()));
-  writers.clear();
+  await Promise.all([...writers.keys()].map(closeAccountImapWriter));
 }

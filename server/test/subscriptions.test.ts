@@ -2,7 +2,7 @@
  * 订阅列表（services/subscriptions.ts querySubscriptions）：筛选、计数、分页在数据库里做。不访问外网、不发邮件。
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { eq } from 'drizzle-orm';
 import { setup, type Env } from './helpers.js';
 

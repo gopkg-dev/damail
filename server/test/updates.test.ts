@@ -2,7 +2,7 @@
  * 检查新版本（services/updates.ts）：GitHub 请求用注入的假接口，不访问外网。
  */
 import assert from 'node:assert/strict';
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from './tenant-test.js';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;

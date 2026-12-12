@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -188,7 +188,7 @@ before(async () => {
   // 垃圾邮件、忽略名单、太久以前的：都不参与推荐
   for (const s of ['win 1', 'win 2', 'win 3']) await addMessage('spam@scam.example', s, { category: 'spam' });
   for (const s of ['n1', 'n2', 'n3']) await addMessage('noise@ignored.example', s);
-  await env.db.insert(env.schema.ignoredSenders).values({ pattern: '@ignored.example' });
+  await env.db.insert(env.schema.ignoredSenders).values({ userId: env.users.alice.id, pattern: '@ignored.example' });
   for (const s of ['old 1', 'old 2', 'old 3']) await addMessage('old@legacy.example', s, { daysAgo: 200 });
 
   web = new Browser(env.base);
@@ -336,14 +336,14 @@ describe('AI 推荐标签', () => {
     const existing = await labelIdByName('券商交易通知');
     const [s] = await db
       .insert(schema.labelSuggestions)
-      .values({ runId: 'manual', i18n: { en: { name: 'broker TRADES', description: 'x', reason: '' } }, color: 'blue', messageIds: [broker[0]!.id] })
+      .values({ userId: env.users.alice.id, runId: 'manual', i18n: { en: { name: 'broker TRADES', description: 'x', reason: '' } }, color: 'blue', messageIds: [broker[0]!.id] })
       .returning();
     // 和已有标签的英文名重名（不分大小写）
     assert.equal((await call(`/api/admin/label-suggestions/${s!.id}/accept`, 'POST', {})).status, 409);
     // 采用时改名：所有语言一起提交
     const [s2] = await db
       .insert(schema.labelSuggestions)
-      .values({ runId: 'manual', i18n: { 'zh-CN': { name: '券商交易通知', description: 'x', reason: '' } }, color: 'blue', messageIds: [broker[1]!.id] })
+      .values({ userId: env.users.alice.id, runId: 'manual', i18n: { 'zh-CN': { name: '券商交易通知', description: 'x', reason: '' } }, color: 'blue', messageIds: [broker[1]!.id] })
       .returning();
     const renamed = await call(`/api/admin/label-suggestions/${s2!.id}/accept`, 'POST', {
       i18n: { 'zh-CN': { name: '券商日报', description: '券商日报' }, en: { name: 'Broker daily', description: 'Daily statements' } },
@@ -498,7 +498,7 @@ describe('标签的使用', () => {
     const n = await db.$count(schema.labels);
     await db
       .insert(schema.labels)
-      .values(Array.from({ length: labelsMod.LABEL_LIMIT - n }, (_, i) => ({ ...zh(`批量${i}`, 'x'), color: 'blue', source: 'manual' })));
+      .values(Array.from({ length: labelsMod.LABEL_LIMIT - n }, (_, i) => ({ userId: env.users.alice.id, ...zh(`批量${i}`, 'x'), color: 'blue', source: 'manual' })));
     assert.equal((await call('/api/admin/labels', 'POST', zh('第 51 个', 'x'))).status, 409);
   });
 
@@ -541,7 +541,7 @@ describe('标签的使用', () => {
     const a = await addMessage('a@markread.example', 'markread one');
     const b = await addMessage('b@markread.example', 'markread two');
     const other = await addMessage('c@other.example', 'something else');
-    const all = { accountIds: null };
+    const all = { system: true as const };
     const ids = await mailMod.unreadMessageIds({ scope: all, q: 'markread' });
     assert.deepEqual([...ids].sort(), [a.id, b.id].sort(), '只包含搜索匹配的未读邮件');
     assert.ok((await mailMod.unreadMessageIds({ scope: all, folderId })).includes(other.id), '按文件夹');

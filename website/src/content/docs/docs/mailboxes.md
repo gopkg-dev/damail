@@ -51,6 +51,8 @@ Once you have at least two accounts, click the sort icon next to **Accounts** in
 
 Click **Save** to use this order on every device where you sign in. New accounts appear at the end of the list. Your default sender stays the same.
 
+A transferred account leaves the previous owner’s list and is added to the end of the recipient’s list. Accounts transferred together keep their relative order. The recipient’s existing default sender stays the same.
+
 ## Sync behavior
 
 - Inboxes use IMAP IDLE, so new mail arrives within a second; junk is checked every minute (verification codes often land there); other folders are polled

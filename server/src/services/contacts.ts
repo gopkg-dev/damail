@@ -1,10 +1,11 @@
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { contactAliases, ignoredSenders, messageInsights, messages } from '../db/schema.js';
 import { escapeLike } from '../lib/search-query.js';
 import { ActionError } from './actions.js';
 import type { Scope } from './mail.js';
 import { L } from '../i18n/index.js';
+import { currentUserId, accountScopeSql, maybeUserId } from './tenancy.js';
 
 /** 统一成小写；域名统一带 @ 前缀，地址必须是 a@b 的形式 */
 export function normalizePattern(input: string) {
@@ -21,16 +22,17 @@ export function normalizePattern(input: string) {
 export function isIgnoredSql(address: SQL) {
   const addr = sql`lower(coalesce(${address}, ''))`;
   const domain = sql`split_part(${addr}, '@', 2)`;
-  return sql`EXISTS (SELECT 1 FROM ignored_senders ig WHERE ig.pattern = ${addr}
-    OR (left(ig.pattern, 1) = '@' AND (${domain} = substr(ig.pattern, 2) OR right(${domain}, length(ig.pattern)) = '.' || substr(ig.pattern, 2))))`;
+  return sql`EXISTS (SELECT 1 FROM ignored_senders ig WHERE ig.user_id = ${maybeUserId() ?? -1} AND (ig.pattern = ${addr}
+    OR (left(ig.pattern, 1) = '@' AND (${domain} = substr(ig.pattern, 2) OR right(${domain}, length(ig.pattern)) = '.' || substr(ig.pattern, 2)))))`;
 }
 
 // 名单很短，放内存里给新邮件处理用；增删时清掉
-let cache: Set<string> | null = null;
+const cache = new Map<number, Set<string>>();
 
 async function patterns() {
-  cache ??= new Set((await db.select({ p: ignoredSenders.pattern }).from(ignoredSenders)).map((r) => r.p));
-  return cache;
+  const uid = currentUserId();
+  if (!cache.has(uid)) cache.set(uid, new Set((await db.select({ p: ignoredSenders.pattern }).from(ignoredSenders).where(eq(ignoredSenders.userId, uid))).map((r) => r.p)));
+  return cache.get(uid)!;
 }
 
 export async function isIgnoredSender(address: string | null | undefined) {
@@ -45,24 +47,24 @@ export async function isIgnoredSender(address: string | null | undefined) {
 }
 
 export async function listIgnored() {
-  return db.select().from(ignoredSenders).orderBy(ignoredSenders.createdAt);
+  return db.select().from(ignoredSenders).where(eq(ignoredSenders.userId, currentUserId())).orderBy(ignoredSenders.createdAt);
 }
 
 /** 加入忽略名单，同时删掉这些发件人已有的 AI 分析结果，让重要、需要回复等视图和概览里不再出现 */
 export async function addIgnored(input: string) {
   const pattern = normalizePattern(input);
-  await db.insert(ignoredSenders).values({ pattern }).onConflictDoNothing();
-  cache = null;
+  await db.insert(ignoredSenders).values({ userId: currentUserId(), pattern }).onConflictDoNothing();
+  cache.delete(currentUserId());
   const removed = await db.execute(sql`
     DELETE FROM ${messageInsights} i USING ${messages} m
-    WHERE i.message_id = m.id AND ${isIgnoredSql(sql`m.from_address`)}`);
+    WHERE ${accountScopeSql(sql`m.account_id`)} AND i.message_id = m.id AND ${isIgnoredSql(sql`m.from_address`)}`);
   return { pattern, removedInsights: removed.rowCount ?? 0 };
 }
 
 export async function removeIgnored(input: string) {
   const pattern = input.trim().toLowerCase();
-  await db.delete(ignoredSenders).where(eq(ignoredSenders.pattern, pattern));
-  cache = null;
+  await db.delete(ignoredSenders).where(and(eq(ignoredSenders.userId, currentUserId()), eq(ignoredSenders.pattern, pattern)));
+  cache.delete(currentUserId());
   return { pattern };
 }
 
@@ -82,12 +84,12 @@ export async function setContactAlias(input: string, alias: string) {
   const address = input.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+$/.test(address)) throw new ActionError(L('邮箱地址不正确', 'Invalid email address'), 400);
   const value = alias.trim().slice(0, 100);
-  if (!value) await db.delete(contactAliases).where(eq(contactAliases.address, address));
+  if (!value) await db.delete(contactAliases).where(and(eq(contactAliases.userId, currentUserId()), eq(contactAliases.address, address)));
   else
     await db
       .insert(contactAliases)
-      .values({ address, alias: value })
-      .onConflictDoUpdate({ target: contactAliases.address, set: { alias: value, updatedAt: new Date() } });
+      .values({ userId: currentUserId(), address, alias: value })
+      .onConflictDoUpdate({ target: [contactAliases.userId, contactAliases.address], set: { alias: value, updatedAt: new Date() } });
   return { address, alias: value || null };
 }
 
@@ -103,7 +105,7 @@ export async function listContacts(
   opts: { q?: string; ignored?: boolean; people?: boolean; sort?: 'count' | 'recent' | 'sent'; limit: number; offset: number },
 ) {
   const ids = scope.accountIds;
-  const inScope = sql`(${ids === null} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))`;
+  const inScope = sql`(${scope.system === true} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))`;
   const q = opts.q?.trim() ? `%${escapeLike(opts.q.trim())}%` : null;
   const order =
     opts.sort === 'recent'
@@ -121,7 +123,7 @@ export async function listContacts(
     ignored: boolean;
     total: number;
   }>(sql`
-    WITH own AS (SELECT lower(email) AS e FROM accounts),
+    WITH own AS (SELECT lower(email) AS e FROM accounts WHERE ${accountScopeSql(sql`id`, scope)}),
     c AS (
       SELECT m.from_name AS name, lower(m.from_address) AS address, m.date, coalesce(m.message_id, m.id::text) AS k, true AS recv
       FROM messages m JOIN folders f ON f.id = m.folder_id
@@ -141,7 +143,7 @@ export async function listContacts(
       FROM c WHERE coalesce(address, '') LIKE '%@%' AND address NOT IN (SELECT e FROM own)
       GROUP BY address
     ),
-    t AS (SELECT g.*, ca.alias, ${isIgnoredSql(sql`g.address`)} AS ignored FROM g LEFT JOIN contact_aliases ca ON ca.address = g.address)
+    t AS (SELECT g.*, ca.alias, ${isIgnoredSql(sql`g.address`)} AS ignored FROM g LEFT JOIN contact_aliases ca ON ca.address = g.address AND ca.user_id = ${maybeUserId() ?? scope.userId ?? -1})
     SELECT *, (count(*) OVER ())::int AS total FROM t
     WHERE ${q ? sql`(address ILIKE ${q} OR name ILIKE ${q} OR alias ILIKE ${q})` : sql`true`}
       AND ${opts.ignored ? sql`ignored` : sql`true`}

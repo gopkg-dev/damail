@@ -62,7 +62,7 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
   );
 }
 
-export function AccountsPage() {
+export function AccountsPage({ isAdmin }: { isAdmin: boolean }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -283,7 +283,7 @@ export function AccountsPage() {
           />
         )}
       </TableFill>
-      <AccountForm open={formOpen} account={editing} onClose={() => setFormOpen(false)} />
+      <AccountForm open={formOpen} account={editing} onClose={() => setFormOpen(false)} isAdmin={isAdmin} />
       <FoldersDrawer account={foldersOf} onClose={() => setFoldersOf(null)} />
       <SignatureModal account={signatureOf} open={!!signatureOf} onClose={() => setSignatureOf(null)} />
     </div>

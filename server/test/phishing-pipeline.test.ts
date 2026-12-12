@@ -11,7 +11,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -105,7 +105,7 @@ async function processMessage(id: number) {
 }
 
 const notifyJobs = async () =>
-  (await env.db.select().from(env.schema.jobs).where(eq(env.schema.jobs.type, 'notify')))
+  (await env.db.select().from(env.schema.jobs).where(eq(env.schema.jobs.type, 'notify')).orderBy(env.schema.jobs.id))
     .filter((j) => Number(j.payload.channelId) === channelId)
     .map((j) => j.payload.notice as { event: string; body: string });
 
@@ -148,7 +148,7 @@ before(async () => {
   const { encryptChannelConfig } = await import('../src/services/notify.js');
   const [ch] = await env.db
     .insert(env.schema.channels)
-    .values({
+    .values({ userId: env.users.alice.id,
       name: 'test',
       type: 'dingtalk',
       configEnc: encryptChannelConfig({ webhook: 'http://127.0.0.1:9/robot' }),
@@ -203,7 +203,7 @@ describe('钓鱼邮件流水线防护', () => {
     assert.ok(sent[0]!.body.startsWith('⚠️ 疑似钓鱼邮件，不要点击其中的链接'));
 
     // 详情页实时降级
-    const detail = await mailMod.getMessage({ accountIds: null }, m.id);
+    const detail = await mailMod.getMessage({ system: true as const }, m.id);
     assert.equal(detail?.security?.verdict, 'dangerous');
     assert.ok(detail?.security?.signals.some((s) => s.code === 'brand_name'));
     assert.ok(detail?.security?.links.some((l) => l.flags.includes('hosted')));
@@ -213,7 +213,7 @@ describe('钓鱼邮件流水线防护', () => {
     assert.match(detail?.insight?.extracted.actionItems[0] ?? '', /不要点击邮件里的链接/);
 
     // 列表 brief 显示降级后的优先级/待回复/验证码
-    const scope = { accountIds: null };
+    const scope = { system: true as const };
     const inboxList = await mailMod.listThreads({ scope, view: 'inbox', limit: 100 });
     const row = inboxList.items.find((t) => t.threadId === 'phish-guard-read-1');
     assert.ok(row);
@@ -278,7 +278,7 @@ describe('钓鱼邮件流水线防护', () => {
       model: 'fake',
     });
 
-    const detail = await mailMod.getMessage({ accountIds: null }, m.id);
+    const detail = await mailMod.getMessage({ system: true as const }, m.id);
     assert.equal(detail?.security?.verdict, 'dangerous');
     assert.equal(detail?.insight?.priority, 'normal');
     assert.equal(detail?.insight?.needsReply, false);
@@ -288,7 +288,7 @@ describe('钓鱼邮件流水线防护', () => {
 
   test('S5: 只有已发送/草稿箱跳过检测，收件箱伪造自己邮箱地址（dmarc=fail）会被标记', async () => {
     const sentMsg = await addPhishingMessage({ folderId: sentId, fromAddress: env.accounts.work.email, fromName: 'AWS Billing' });
-    const sentDetail = await mailMod.getMessage({ accountIds: null }, sentMsg.id);
+    const sentDetail = await mailMod.getMessage({ system: true as const }, sentMsg.id);
     assert.equal(sentDetail?.security?.verdict, 'safe');
     assert.deepEqual(sentDetail?.security?.signals, []);
     assert.deepEqual(sentDetail?.security?.links, []);
@@ -305,7 +305,7 @@ describe('钓鱼邮件流水线防护', () => {
       htmlBody: null,
       rawPath,
     });
-    const detail = await mailMod.getMessage({ accountIds: null }, spoofSelf.id);
+    const detail = await mailMod.getMessage({ system: true as const }, spoofSelf.id);
     assert.notEqual(detail?.security?.verdict, 'safe');
     assert.ok(detail?.security?.signals.some((s) => s.code === 'auth_dmarc_fail'));
   });
@@ -329,7 +329,7 @@ describe('钓鱼邮件流水线防护', () => {
       'Authentication-Results: mx.test; spf=pass; dkim=pass; dmarc=pass header.from=rules.unrelated-au.example.com.au\r\nFrom: billing@rules.unrelated-au.example.com.au\r\nSubject: AWS\r\n\r\nbody',
     );
     const m = await addPhishingMessage({ fromAddress: 'billing@rules.unrelated-au.example.com.au', rawPath: passRawPath });
-    assert.equal((await mailMod.getMessage({ accountIds: null }, m.id))?.security?.verdict, 'dangerous');
+    assert.equal((await mailMod.getMessage({ system: true as const }, m.id))?.security?.verdict, 'dangerous');
 
     const got = await web.request('/api/admin/security/settings');
     assert.equal(got.status, 200);
@@ -339,15 +339,15 @@ describe('钓鱼邮件流水线防护', () => {
 
     assert.equal((await put({ thresholds: { suspicious: 60, dangerous: 50 } })).status, 400, '可疑线必须低于危险线');
     assert.equal((await put({ trustedSenders: ['@Unrelated-AU.example.com.au'] })).status, 200);
-    const trusted = await mailMod.getMessage({ accountIds: null }, m.id);
+    const trusted = await mailMod.getMessage({ system: true as const }, m.id);
     assert.equal(trusted?.security?.verdict, 'safe', '受信任的发件人不再标记');
 
     assert.equal((await put({ weights: { brand_name: 0 } })).status, 200);
-    const weighted = await mailMod.getMessage({ accountIds: null }, m.id);
+    const weighted = await mailMod.getMessage({ system: true as const }, m.id);
     assert.ok(!weighted?.security?.signals.some((s) => s.code === 'brand_name'), '分数为 0 的信号关闭');
 
     assert.equal((await put({})).status, 200);
-    assert.equal((await mailMod.getMessage({ accountIds: null }, m.id))?.security?.verdict, 'dangerous');
+    assert.equal((await mailMod.getMessage({ system: true as const }, m.id))?.security?.verdict, 'dangerous');
 
     // PATCH 只改给出的字段，各页面分开保存不互相覆盖
     const patch = (body: unknown) =>
@@ -377,7 +377,7 @@ describe('钓鱼邮件流水线防护', () => {
       textBody: '请查收',
       htmlBody: null,
     });
-    assert.equal((await mailMod.getMessage({ accountIds: null }, cmbMsg.id))?.security?.verdict, 'safe');
+    assert.equal((await mailMod.getMessage({ system: true as const }, cmbMsg.id))?.security?.verdict, 'safe');
     assert.equal(
       (
         await patch({
@@ -386,7 +386,7 @@ describe('钓鱼邮件流水线防护', () => {
       ).status,
       200,
     );
-    const cmbAfter = await mailMod.getMessage({ accountIds: null }, cmbMsg.id);
+    const cmbAfter = await mailMod.getMessage({ system: true as const }, cmbMsg.id);
     assert.notEqual(cmbAfter?.security?.verdict, 'safe', '添加自定义品牌后已有邮件重算为非安全');
     assert.ok(cmbAfter?.security?.signals.some((s) => s.code === 'brand_name'));
     assert.equal(
@@ -424,7 +424,7 @@ describe('钓鱼邮件流水线防护', () => {
       const sent = (await notifyJobs()).slice(before);
       assert.deepEqual(sent.map((n) => n.event), ['message.received']);
 
-      const detail = await mailMod.getMessage({ accountIds: null }, m.id);
+      const detail = await mailMod.getMessage({ system: true as const }, m.id);
       assert.equal(detail?.security?.source, 'ai');
       assert.equal(detail?.security?.verdict, 'dangerous');
       assert.deepEqual(detail?.security?.signals.map((s) => s.code), ['ai_reason']);
@@ -433,7 +433,7 @@ describe('钓鱼邮件流水线防护', () => {
 
       // 切回只用规则：同一封邮件按规则结果显示（规则看不出问题，原始验证码和优先级恢复可见）
       await security.saveSecuritySettings({ mode: 'rules' });
-      const back = await mailMod.getMessage({ accountIds: null }, m.id);
+      const back = await mailMod.getMessage({ system: true as const }, m.id);
       assert.equal(back?.security?.source, 'rules');
       assert.notEqual(back?.security?.verdict, 'dangerous');
       assert.equal(back?.insight?.priority, 'high');
@@ -488,11 +488,11 @@ describe('钓鱼邮件流水线防护', () => {
         await new Promise((r) => setTimeout(r, 100));
       }
       assert.equal(row?.phishing?.verdict, 'dangerous');
-      const detail = await mailMod.getMessage({ accountIds: null }, m.id);
+      const detail = await mailMod.getMessage({ system: true as const }, m.id);
       assert.equal(detail?.security?.verdict, 'suspicious');
       assert.equal(detail?.security?.source, 'ai');
       assert.equal(detail?.insight?.priority, 'high');
-      const scope = { accountIds: null };
+      const scope = { system: true as const };
       const cautions = await mailMod.searchMessages({ scope, q: 'is:suspicious priority:high', limit: 100 });
       assert.ok(cautions.items.some((x) => x.id === m.id));
       const dangerous = await mailMod.searchMessages({ scope, q: 'is:dangerous', limit: 100 });
@@ -516,7 +516,7 @@ describe('钓鱼邮件流水线防护', () => {
       assert.equal(result.security, 'suspicious');
       assert.equal(result.securitySource, 'ai');
       assert.deepEqual((await notifyJobs()).slice(before).map((n) => n.event), ['message.verification']);
-      const detail = await mailMod.getMessage({ accountIds: null }, m.id);
+      const detail = await mailMod.getMessage({ system: true as const }, m.id);
       assert.equal(detail?.insight?.needsReply, true);
       assert.deepEqual(detail?.insight?.extracted.actionItems, ['登录 AWS 账户检查支付方式']);
     } finally {
@@ -549,7 +549,7 @@ describe('钓鱼邮件流水线防护', () => {
     const rows = await env.db.select().from(env.schema.messageSecurity).where(inArray(env.schema.messageSecurity.messageId, [m.id, plain.id]));
     assert.equal(rows.length, 2, '补算了两封');
 
-    const scope = { accountIds: null };
+    const scope = { system: true as const };
     const risky = await mailMod.listThreads({ scope, view: 'risky', limit: 100 });
     const hit = risky.items.find((t) => t.threadId === 'risky-thread-1');
     assert.equal(hit?.risk, 'dangerous', '风险视图里有，列表带风险等级');
@@ -579,7 +579,7 @@ describe('钓鱼邮件流水线防护', () => {
       fromAddress: 'emoji@unrelated-au.example.com.au',
       htmlBody: `<a href="https://bucket.s3.us-east-1.amazonaws.com/login">${emojiText}</a>`,
     });
-    const detail = await mailMod.getMessage({ accountIds: null }, m.id);
+    const detail = await mailMod.getMessage({ system: true as const }, m.id);
     assert.equal(detail?.security?.verdict, 'dangerous');
     assert.equal(detail?.security?.links[0]?.text, `${'a'.repeat(199)}🔥`);
   });
@@ -618,7 +618,7 @@ describe('钓鱼邮件流水线防护', () => {
       assert.ok((await notifyJobs()).length > before, 'ensureSecurity 抛错后通知仍继续');
 
       // 2. getMessage 照常打开邮件并退回安全报告
-      const detail = await mailMod.getMessage({ accountIds: null }, failing.id);
+      const detail = await mailMod.getMessage({ system: true as const }, failing.id);
       assert.ok(detail);
       assert.equal(detail.security?.verdict, 'safe');
 
@@ -707,7 +707,7 @@ describe('钓鱼邮件流水线防护', () => {
       assert.equal(resB.copiedFrom, copyA.id);
       const [insightB] = await env.db.select().from(env.schema.messageInsights).where(eq(env.schema.messageInsights.messageId, copyB.id));
       assert.equal(insightB?.phishing, null, '复用摘要时丢弃 phishing');
-      const detailB = await mailMod.getMessage({ accountIds: null }, copyB.id);
+      const detailB = await mailMod.getMessage({ system: true as const }, copyB.id);
       assert.equal(detailB?.security?.source, 'rules');
       assert.equal(detailB?.security?.verdict, 'safe');
     } finally {

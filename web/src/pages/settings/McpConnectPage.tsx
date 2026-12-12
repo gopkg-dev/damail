@@ -118,12 +118,13 @@ type AuthMethod = {
   clients: string;
   link: { to: string; label: string };
   status?: ReactNode;
+  note?: string;
 };
 
 /** 两种认证方式并排成两张卡片：能访问哪些接口、怎么用、适合哪些客户端，底部是管理入口 */
-function AuthMethods() {
+function AuthMethods({ isAdmin }: { isAdmin: boolean }) {
   const { token } = theme.useToken();
-  const oauth = useQuery({ queryKey: ['mcp-oauth'], queryFn: () => api<McpOAuthInfo>('/api/admin/mcp-oauth') });
+  const oauth = useQuery({ queryKey: ['mcp-oauth'], queryFn: () => api<McpOAuthInfo>('/api/admin/mcp-oauth'), enabled: isAdmin });
   const methods: AuthMethod[] = [
     {
       key: 'key',
@@ -143,8 +144,11 @@ function AuthMethods() {
       apis: ['MCP'],
       how: t.openApi.oauthHow,
       clients: t.openApi.oauthClients,
-      link: { to: '/settings/mcp-oauth', label: t.openApi.oauthSettings },
-      status: oauth.data && !oauth.data.enabled && <Tag style={{ marginInlineEnd: 0 }}>{t.openApi.disabled}</Tag>,
+      link: isAdmin
+        ? { to: '/settings/mcp-oauth', label: t.openApi.oauthSettings }
+        : { to: '/settings/mcp-authorizations', label: t.layout.settings.oauthGrants },
+      note: isAdmin ? undefined : t.common.managedByAdmin,
+      status: isAdmin && oauth.data && !oauth.data.enabled && <Tag style={{ marginInlineEnd: 0 }}>{t.openApi.disabled}</Tag>,
     },
   ];
   const tones = { blue: [token.blue1, token.blue6], green: [token.green1, token.green6] };
@@ -168,6 +172,7 @@ function AuthMethods() {
           </Flex>
           <div className="auth-method-how">{m.how}</div>
           <div className="pref-desc">{t.openApi.suitedFor(m.clients)}</div>
+          {m.note && <div className="pref-desc">{m.note}</div>}
           <Link to={m.link.to} className="auth-method-link">
             {m.link.label}
             <RightOutlined />
@@ -179,7 +184,7 @@ function AuthMethods() {
 }
 
 /** 接入方式：MCP / REST 地址、两种认证方式、可用工具和配置示例 */
-export function McpConnectPage() {
+export function McpConnectPage({ isAdmin }: { isAdmin: boolean }) {
   const example = snippets(t.openApi.yourKey);
   return (
     <SettingsPage title={t.openApi.connectTitle} description={t.openApi.connectDesc}>
@@ -194,7 +199,7 @@ export function McpConnectPage() {
           { label: t.openApi.mcpTransport, children: 'Streamable HTTP' },
           { label: 'REST API', children: <Typography.Text code>{`${origin}/api/v1`}</Typography.Text> },
           // 标签文字和卡片标题对齐（卡片内边距 + 图标高度带来的偏移）
-          { label: t.openApi.auth, children: <AuthMethods />, styles: { label: { paddingTop: 21 } } },
+          { label: t.openApi.auth, children: <AuthMethods isAdmin={isAdmin} />, styles: { label: { paddingTop: 21 } } },
           { label: t.openApi.mcpTools, children: <ToolList /> },
         ]}
       />

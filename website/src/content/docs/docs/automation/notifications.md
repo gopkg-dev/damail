@@ -72,6 +72,7 @@ Pushing to private addresses (`10.x`, `192.168.x`, `localhost` and so on) is blo
 | Sending | `draft.failed` | Mail failed to send |
 | Sending | `followup.due` | A [follow-up](/docs/automation/follow-ups/) is due and the sent mail has no reply yet |
 | System | `account.error` | A mailbox connection went from OK to failing |
+| System | `account.transfer` | A mailbox changes owners. Active subscribers on both sides receive a notice. |
 | Reports | `report.daily` | Daily mail report generated |
 | Reports | `report.weekly` | Weekly mail report generated |
 

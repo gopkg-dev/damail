@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import type { I18n } from '../i18n/context.js';
 import type { AiPhishing, AuthResult, RuleSignal, SecurityLink, SecurityVerdict } from '../lib/phishing.js';
 
@@ -31,13 +31,31 @@ export type ListInfo = {
 export const users = pgTable('users', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
   username: text().notNull().unique(),
+  role: text().$type<'admin' | 'member'>().notNull().default('member'),
+  disabledAt: timestamp({ withTimezone: true }),
+  // 仅新预配置账户可预绑定。旧库没有完整登录历史，按已认领处理。
+  unclaimed: boolean().notNull().default(false),
   passwordHash: text().notNull(),
+  mustChangePassword: boolean().notNull().default(false),
+  // 应急管理员仅由本地密码与服务器命令行管理。
+  breakGlass: boolean().notNull().default(false),
   // 界面语言（zh-CN / en），也决定通知、报告、AI 回答等用哪种语言
   locale: text().notNull().default('zh-CN'),
   // 退出登录时加一，之前签发的会话（包括被复制走的 cookie）全部失效
   sessionEpoch: integer().notNull().default(0),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [check('users_role_check', sql`${t.role} IN ('admin', 'member')`), check('users_break_glass_admin_check', sql`NOT ${t.breakGlass} OR ${t.role} = 'admin'`)]);
+
+export type SecurityEvent = 'transfer_out' | 'transfer_in' | 'password_reset' | 'identity_bound' | 'identity_unbound' | 'disabled' | 'enabled';
+export const securityEvents = pgTable('security_events', {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  actor: text().notNull(),
+  event: text().$type<SecurityEvent>().notNull(),
+  email: text(),
+  createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  readAt: timestamp({ withTimezone: true }),
+}, (t) => [index('security_events_member').on(t.userId, t.id.desc())]);
 
 export const apiKeys = pgTable('api_keys', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
@@ -54,7 +72,7 @@ export const apiKeys = pgTable('api_keys', {
     .array()
     .notNull()
     .default(sql`ARRAY['read']::text[]`),
-  // null 表示可访问全部账户
+  // null 表示该用户自己的全部账户；认证时解析为具体列表
   accountIds: integer().array(),
   lastUsedAt: timestamp({ withTimezone: true }),
   revokedAt: timestamp({ withTimezone: true }),
@@ -80,7 +98,7 @@ export const mcpAuthorizations = pgTable(
     resource: text().notNull(),
     // 用户在同意页实际勾选的权限，如 mail:read mail:draft
     scopes: text().array().notNull(),
-    // 用户选择的邮箱范围，null 表示全部邮箱
+    // 用户选择的邮箱范围，null 表示该用户自己的全部邮箱
     accountIds: integer().array(),
     lastUsedAt: timestamp({ withTimezone: true }),
     revokedAt: timestamp({ withTimezone: true }),
@@ -131,6 +149,7 @@ export const proxies = pgTable('proxies', {
 
 export const accounts = pgTable('accounts', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
   name: text().notNull(),
   email: text().notNull(),
   // 发信时的发件人名称
@@ -163,7 +182,7 @@ export const accounts = pgTable('accounts', {
   lastError: text(),
   lastSyncAt: timestamp({ withTimezone: true }),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [index('accounts_user').on(t.userId)]);
 
 export const folders = pgTable(
   'folders',
@@ -331,6 +350,7 @@ export const auditLogs = pgTable(
   'audit_logs',
   {
     id: bigint({ mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer().references(() => users.id, { onDelete: 'set null' }),
     // user:1 / key:3 / oauth:2 / rule:5 / system / anonymous
     actor: text().notNull(),
     // 业务动作（rule.create、messages.archive）或通用请求（POST /api/admin/accounts/:id）、mcp.call
@@ -349,6 +369,7 @@ export const auditLogs = pgTable(
   },
   (t) => [
     index('audit_logs_created').on(t.createdAt.desc()),
+    index('audit_logs_user_created').on(t.userId, t.createdAt.desc()),
     index('audit_logs_actor_created').on(t.actor, t.createdAt.desc()),
     index('audit_logs_action_created').on(t.action, t.createdAt.desc()),
   ],
@@ -452,6 +473,7 @@ export const prompts = pgTable('prompts', {
  */
 export const labels = pgTable('labels', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
   i18n: jsonb().$type<I18n<{ name: string; description: string }>>().notNull(),
   color: text().notNull(),
   // 显示在侧栏
@@ -460,7 +482,7 @@ export const labels = pgTable('labels', {
   source: text().notNull(),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [index('labels_user').on(t.userId)]);
 
 /**
  * 邮件上的标签。source：ai（分析时自动打）| manual（用户手动加）| suggestion（采用推荐时给历史邮件打的）。
@@ -495,6 +517,7 @@ export const labelSuggestions = pgTable(
   'label_suggestions',
   {
     id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
     runId: text().notNull(),
     i18n: jsonb().$type<I18n<{ name: string; description: string; reason: string }>>().notNull(),
     color: text().notNull(),
@@ -504,7 +527,7 @@ export const labelSuggestions = pgTable(
     labelId: integer().references(() => labels.id, { onDelete: 'set null' }),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('label_suggestions_status').on(t.status, t.createdAt)],
+  (t) => [index('label_suggestions_status').on(t.status, t.createdAt), index('label_suggestions_user').on(t.userId, t.createdAt)],
 );
 
 export type Label = typeof labels.$inferSelect;
@@ -515,15 +538,17 @@ export type Prompt = typeof prompts.$inferSelect;
 /** 忽略的发件人：完整地址（a@b.com）或整个域名（@b.com，含子域名），统一小写；来信不做 AI 分析，也不算进日报和概览 */
 /** 通讯录里给邮箱地址起的备注名，只在 DaMail 里显示，不会写进发出去的邮件 */
 export const contactAliases = pgTable('contact_aliases', {
-  address: text().primaryKey(),
+  userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  address: text().notNull(),
   alias: text().notNull(),
   updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [primaryKey({ columns: [t.userId, t.address] })]);
 
 export const ignoredSenders = pgTable('ignored_senders', {
-  pattern: text().primaryKey(),
+  userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  pattern: text().notNull(),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [primaryKey({ columns: [t.userId, t.pattern] })]);
 
 /** 一键翻译的结果，按目标语言分别保存，重新翻译时覆盖 */
 export const messageTranslations = pgTable(
@@ -550,6 +575,7 @@ export type RuleAction = { type: string; folderId?: number; channelId?: number; 
 
 export const rules = pgTable('rules', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
   name: text().notNull(),
   enabled: boolean().notNull().default(true),
   position: integer().notNull().default(0),
@@ -564,11 +590,12 @@ export const rules = pgTable('rules', {
   matchCount: integer().notNull().default(0),
   lastMatchedAt: timestamp({ withTimezone: true }),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [index('rules_user').on(t.userId)]);
 
 /** 通知渠道：Bark / 企业微信 / 飞书 / Telegram / Webhook；config 整体加密 */
 export const channels = pgTable('channels', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
   name: text().notNull(),
   type: text().notNull(),
   configEnc: text().notNull(),
@@ -579,7 +606,7 @@ export const channels = pgTable('channels', {
     .default(sql`ARRAY[]::text[]`),
   enabled: boolean().notNull().default(true),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [index('channels_user').on(t.userId)]);
 
 /** 后台任务队列（新邮件处理、通知投递），持久化以便重启后继续，也作为投递记录 */
 export const jobs = pgTable(
@@ -625,6 +652,7 @@ export const reports = pgTable(
   'reports',
   {
     id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
     // daily | weekly
     kind: text().notNull(),
     periodStart: timestamp({ withTimezone: true }).notNull(),
@@ -636,7 +664,7 @@ export const reports = pgTable(
     summaryError: text(),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('reports_period').on(t.kind, t.periodStart)],
+  (t) => [uniqueIndex('reports_period').on(t.userId, t.kind, t.periodStart)],
 );
 
 export type Report = typeof reports.$inferSelect;
@@ -749,6 +777,7 @@ export const aiRequests = pgTable(
   'ai_requests',
   {
     id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer().references(() => users.id, { onDelete: 'set null' }),
     // classify 邮件分析 / reply 起草回复 / report 日报 / search 语义搜索 / title 对话标题 / assistant 助手 / test 测试
     purpose: text().notNull(),
     // 渠道可能被删除，名称一起存下来
@@ -768,7 +797,18 @@ export const aiRequests = pgTable(
     cost: doublePrecision(),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('ai_requests_created').on(t.createdAt)],
+  (t) => [index('ai_requests_created').on(t.createdAt), index('ai_requests_user_created').on(t.userId, t.createdAt)],
 );
 
 export type AiRequest = typeof aiRequests.$inferSelect;
+
+/** 个人偏好，缺省时使用应用默认值。 */
+export const userSettings = pgTable('user_settings', {
+  userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  key: text().notNull(),
+  value: jsonb().$type<Record<string, unknown>>().notNull(),
+  updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.userId, t.key] })]);
+
+// 企业身份表独立维护，避免与邮箱数据模型耦合。
+export * from '../sso/schema.js';
