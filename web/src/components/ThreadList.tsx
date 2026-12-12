@@ -1,25 +1,44 @@
 import {
+  BellOutlined,
   CheckOutlined,
   CloseOutlined,
   ContainerOutlined,
+  CopyOutlined,
   InboxOutlined,
   DeleteOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
+  FolderOpenOutlined,
+  MoreOutlined,
+  RollbackOutlined,
+  SearchOutlined,
+  ShareAltOutlined,
   StarFilled,
   StarOutlined,
   SyncOutlined,
+  TagOutlined,
+  TeamOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Checkbox, Empty, Flex, Listy, Segmented, Spin, Tooltip, Typography, theme, type ListyRef } from 'antd';
+import { App, Button, Checkbox, Dropdown, Empty, Flex, Listy, Segmented, Spin, Tooltip, Typography, theme, type ListyRef, type MenuProps } from 'antd';
+import dayjs from 'dayjs';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { api, threadBatchAction, withCopies, type ThreadBatchAction, type ThreadSummary } from '../api';
 import { t } from '../i18n';
-import { useAccounts, useFolders } from '../hooks/data';
+import { useAccounts, useFolders, useLabels } from '../hooks/data';
+import { useIsCoarsePointer, useIsCompact, useIsMobile } from '../hooks/viewport';
+import { formatSendAt } from '../lib/format';
 import { threadAccounts } from '../lib/threadAccounts';
+import { createThreadLongPress } from '../lib/threadLongPress';
+import { useCompose } from './Compose';
+import { labelName } from './Labels';
 import { SenderAvatar } from './SenderAvatar';
 import { ThreadContextMenu, type ThreadMenuTarget } from './ThreadContextMenu';
 import { ThreadRowContent } from './ThreadRowContent';
+
+const FOLLOW_UP_PRESETS = ['1', '3', '7'] as const;
 
 type Props = {
   view: string;
@@ -52,9 +71,18 @@ function useElementHeight<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   const [height, setHeight] = useState(0);
   useLayoutEffect(() => {
-    if (!ref.current) return;
-    const ro = new ResizeObserver(([entry]) => setHeight(Math.floor(entry!.contentRect.height)));
-    ro.observe(ref.current);
+    const el = ref.current;
+    if (!el) return;
+    const update = (next: number) => {
+      const h = Math.floor(next);
+      if (h > 0) setHeight((prev) => (prev === h ? prev : h));
+    };
+    update(el.getBoundingClientRect().height);
+    const ro = new ResizeObserver(([entry]) => {
+      const h = entry ? entry.contentRect.height : el.getBoundingClientRect().height;
+      update(h || el.getBoundingClientRect().height);
+    });
+    ro.observe(el);
     return () => ro.disconnect();
   }, []);
   return [ref, height] as const;
@@ -64,8 +92,15 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   const { token } = theme.useToken();
   const { message, modal } = App.useApp();
   const qc = useQueryClient();
+  const navigate = useNavigate();
+  const compose = useCompose();
   const accounts = useAccounts();
   const folders = useFolders();
+  const labels = useLabels();
+  const isMobile = useIsMobile();
+  const isCompact = useIsCompact();
+  const isCoarsePointer = useIsCoarsePointer();
+  const showTouchMenu = isCompact || isCoarsePointer;
   const [boxRef, height] = useElementHeight<HTMLDivElement>();
   const accountById = useMemo(() => new Map((accounts.data ?? []).map((a) => [a.id, a])), [accounts.data]);
 
@@ -194,6 +229,46 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   const checkedItems = items.filter((t) => checked.has(t.threadId));
   const anyUnread = checkedItems.some((t) => t.unread);
   const anyUnstarred = checkedItems.some((t) => !t.flagged);
+  const anyNeedsReply = checkedItems.some((t) => t.hasNeedsReply || t.insight?.needsReply);
+  const anyReplyDismissed = !anyNeedsReply && checkedItems.some((t) => t.hasReplyDismissed || t.insight?.replyDismissed);
+
+  const refreshThreads = () => Promise.all(['threads', 'thread', 'stats', 'labels'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+
+  const toggleBatchLabel = async (id: number) => {
+    const l = labels.data?.find((x) => x.id === id);
+    if (!l || !checkedItems.length) return;
+    const has = checkedItems.every((x) => x.labels.some((b) => b.id === id));
+    try {
+      await api('/api/v1/threads/labels', {
+        method: 'POST',
+        body: { threadIds: withCopies(checkedItems), ...(has ? { remove: [id] } : { add: [id] }) },
+      });
+      message.success(has ? t.threads.ctx.labelRemoved(labelName(l), checkedItems.length) : t.threads.ctx.labelAdded(labelName(l), checkedItems.length));
+      await refreshThreads();
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
+
+  const runBatchFollowUp = async (waitingMessageId: number, key: string) => {
+    const url = `/api/v1/messages/${waitingMessageId}/follow-up`;
+    try {
+      if (key === 'clear') {
+        await api(url, { method: 'DELETE' });
+        message.success(t.followUp.cancelled);
+      } else if (key === 'done') {
+        await api(url, { method: 'PUT', body: { done: true } });
+        message.success(t.followUp.markedDone);
+      } else {
+        const at = dayjs().add(Number(key), 'day');
+        await api(url, { method: 'PUT', body: { dueAt: at.toISOString() } });
+        message.success(t.followUp.willRemind(formatSendAt(at.toDate())));
+      }
+      await refreshThreads();
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
 
   /** 批量操作：默认对已勾选的会话，右键菜单传入要操作的会话 */
   const runBatch = async (action: ThreadBatchAction, threadIds?: string[]) => {
@@ -232,12 +307,17 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     }
   };
 
+  const [longPress] = useState(createThreadLongPress);
+  useEffect(() => longPress.reset, [listKey, longPress]);
+
   // ---- 右键菜单：右键已勾选的会话时对全部勾选的操作，否则只对这一个（不改变勾选） ----
   const [menu, setMenu] = useState<ThreadMenuTarget | null>(null);
   const openMenu = (e: React.MouseEvent, th: ThreadSummary) => {
     // 按住 Shift 右键仍然是浏览器自己的菜单（复制文字等）
     if (e.shiftKey) return;
     e.preventDefault();
+    // 触屏长按只切换选择，不同时弹出鼠标右键菜单。
+    if (longPress.isTouchMenu(e.nativeEvent)) return;
     const multi = checked.has(th.threadId) && checked.size > 1;
     setMenu({ x: e.clientX, y: e.clientY, multi, threads: multi ? items.filter((x) => checked.has(x.threadId)) : [th] });
   };
@@ -250,7 +330,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   itemsRef.current = items;
   const indexById = useMemo(() => new Map(items.map((t, i) => [t.threadId, i])), [items]);
   const drag = useRef<{ start: number; base: Set<string>; on: boolean; x: number; y: number; active: boolean } | null>(null);
-  // 拖选结束时松开鼠标会触发一次 click，不能让它再去打开或勾选会话
+  // 鼠标拖选结束时不再打开或勾选会话
   const suppressClick = useRef(false);
   const [dragging, setDragging] = useState(false);
 
@@ -335,6 +415,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
 
   const onScroll = (e: React.UIEvent<HTMLElement>) => {
     const el = e.currentTarget;
+    longPress.cancel();
     if (menu) setMenu(null);
     scrollTop.current = el.scrollTop;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 300 && query.hasNextPage && !query.isFetchingNextPage) {
@@ -348,8 +429,16 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
       <div
         className={`thread-item${th.threadId === selected ? ' active' : ''}${isChecked ? ' checked' : ''}${th.threadId === menuTarget ? ' context' : ''}${th === items[0] ? ' first' : ''}${th === items.at(-1) ? ' last' : ''}`}
         data-index={indexById.get(th.threadId)}
-        onPointerDown={(e) => startDrag(e, th.threadId)}
+        onPointerDownCapture={longPress.reset}
+        onPointerDown={(e) => {
+          startDrag(e, th.threadId);
+          if (e.pointerType === 'touch' && e.isPrimary) longPress.start(e, () => toggle(th.threadId, false));
+        }}
+        onPointerMove={longPress.move}
+        onPointerUp={longPress.cancel}
+        onPointerCancel={longPress.cancel}
         onContextMenu={(e) => openMenu(e, th)}
+        onClickCapture={longPress.captureClick}
         onClick={(e) => {
           if (suppressClick.current) return;
           // 已经在多选时，点击整行等于勾选，避免误打开
@@ -364,6 +453,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
           className="thread-lead"
           aria-pressed={isChecked}
           aria-label={isChecked ? t.threads.deselect : t.threads.select}
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             if (!suppressClick.current) toggle(th.threadId, e.shiftKey);
@@ -380,6 +470,106 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
         <ThreadRowContent thread={th} accounts={threadAccounts(th.accountIds, accountById, scopedToSingle)} />
       </div>
     );
+  };
+
+  const singleChecked = checkedItems.length === 1 ? checkedItems[0]! : null;
+  const singleWaiting = singleChecked?.waiting;
+  const singleFollowUpActive = singleWaiting?.followUp?.status === 'open' || singleWaiting?.followUp?.status === 'due';
+  const batchMoreItems: MenuProps['items'] = (() => {
+    if (!checkedItems.length || !showTouchMenu) return [];
+    const labelItems: NonNullable<MenuProps['items']> = labels.data?.length
+      ? labels.data.map((l) => {
+          const all = checkedItems.every((x) => x.labels.some((b) => b.id === l.id));
+          return {
+            key: `label:${l.id}`,
+            label: labelName(l),
+            icon: (
+              <span className="ctx-label-icon">
+                {all ? <CheckOutlined /> : <i style={{ background: (token as unknown as Record<string, string>)[l.color] ?? token.colorPrimary }} />}
+              </span>
+            ),
+          };
+        })
+      : [{ key: 'labels:manage', label: t.threads.ctx.noLabels }];
+
+    return [
+      ...(singleChecked
+        ? [
+            { key: 'open', label: t.threads.ctx.open, icon: <FolderOpenOutlined /> },
+            { key: 'reply', label: t.reader.reply, icon: <RollbackOutlined /> },
+            { key: 'replyAll', label: t.reader.replyAll, icon: <TeamOutlined /> },
+            { key: 'forward', label: t.reader.forward, icon: <ShareAltOutlined /> },
+            { type: 'divider' as const },
+          ]
+        : []),
+      ...(anyNeedsReply
+        ? [{ key: 'dismiss_needs_reply', label: t.threads.ctx.dismissNeedsReply, icon: <CheckOutlined /> }]
+        : anyReplyDismissed
+          ? [{ key: 'restore_needs_reply', label: t.threads.ctx.restoreNeedsReply, icon: <UndoOutlined /> }]
+          : []),
+      { key: 'labels', label: t.threads.ctx.labels, icon: <TagOutlined />, children: labelItems },
+      ...(singleWaiting
+        ? [
+            {
+              key: 'followUp',
+              label: t.threads.ctx.followUp,
+              icon: <BellOutlined />,
+              children: [
+                ...FOLLOW_UP_PRESETS.map((d) => ({ key: `fu:${d}`, label: t.followUp.presets[d] })),
+                { type: 'divider' as const },
+                singleFollowUpActive ? { key: 'fu:clear', label: t.followUp.cancel } : { key: 'fu:done', label: t.followUp.noNeed },
+              ],
+            },
+          ]
+        : []),
+      ...(singleChecked?.from.address
+        ? [
+            { type: 'divider' as const },
+            { key: 'sender', label: t.threads.ctx.fromSender, icon: <SearchOutlined /> },
+            { key: 'copy', label: t.threads.ctx.copyAddress, icon: <CopyOutlined /> },
+          ]
+        : []),
+    ];
+  })();
+
+  const onBatchMoreClick = (key: string) => {
+    if (key === 'open' && singleChecked) {
+      setChecked(new Set());
+      onSelect(singleChecked.threadId);
+      return;
+    }
+    if ((key === 'reply' || key === 'replyAll' || key === 'forward') && singleChecked) {
+      compose({ mode: key, sourceMessageId: singleChecked.latestMessageId });
+      return;
+    }
+    if (key === 'dismiss_needs_reply' || key === 'restore_needs_reply') {
+      void runBatch(key);
+      return;
+    }
+    if (key === 'labels:manage') {
+      navigate('/ai/labels');
+      return;
+    }
+    if (key.startsWith('label:')) {
+      void toggleBatchLabel(Number(key.slice(6)));
+      return;
+    }
+    if (key.startsWith('fu:') && singleWaiting) {
+      void runBatchFollowUp(singleWaiting.messageId, key.slice(3));
+      return;
+    }
+    const address = singleChecked?.from.address;
+    if (!address) return;
+    if (key === 'sender') {
+      navigate(`/mail?view=all&q=${encodeURIComponent(`from:${address}`)}`);
+      return;
+    }
+    if (key === 'copy') {
+      void navigator.clipboard.writeText(address).then(
+        () => message.success(t.threads.ctx.copied(address)),
+        (e: Error) => message.error(e.message),
+      );
+    }
   };
 
   const batchButton = (action: ThreadBatchAction, title: string, icon: React.ReactNode, danger?: boolean) => (
@@ -402,6 +592,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     <Flex
       align="center"
       gap={8}
+      className={`thread-toolbar${checked.size ? ' is-batch' : ''}`}
       style={{
         height: 40,
         padding: '0 10px 0 13px',
@@ -419,17 +610,26 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
       />
       {checked.size ? (
         <>
-          <Typography.Text strong aria-label={t.threads.selected(checked.size)} style={{ whiteSpace: 'nowrap' }}>
+          <Typography.Text strong ellipsis aria-label={t.threads.selected(checked.size)} style={{ minWidth: 0, flex: '0 1 auto', whiteSpace: 'nowrap' }}>
             <span className="thread-selected-label">{t.threads.selected(checked.size)}</span>
             <span className="thread-selected-count">{checked.size}</span>
           </Typography.Text>
-          <Flex gap={2} style={{ marginLeft: 'auto' }}>
+          <Flex gap={isMobile ? 0 : 2} align="center" style={{ marginLeft: 'auto', flex: 'none' }}>
             {inJunk ? batchButton('inbox', t.threads.moveToInbox, <InboxOutlined />) : batchButton('archive', t.threads.archive, <ContainerOutlined />)}
             {inTrash ? batchButton('delete', t.threads.deleteForever, <DeleteOutlined />, true) : batchButton('trash', t.threads.trash, <DeleteOutlined />)}
             {anyUnread ? batchButton('read', t.threads.markRead, <EyeOutlined />) : batchButton('unread', t.threads.markUnread, <EyeInvisibleOutlined />)}
             {anyUnstarred
               ? batchButton('star', t.threads.star, <StarOutlined />)
               : batchButton('unstar', t.threads.unstar, <StarFilled style={{ color: token.colorWarning }} />)}
+            {showTouchMenu && (
+              <Dropdown
+                trigger={['click']}
+                placement="bottomRight"
+                menu={{ items: batchMoreItems, onClick: ({ key }) => onBatchMoreClick(key), triggerSubMenuAction: 'click' }}
+              >
+                <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t.threads.moreActions} disabled={!!acting} />
+              </Dropdown>
+            )}
             <Tooltip title={t.threads.deselectEsc}>
               <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t.threads.deselect} onClick={() => setChecked(new Set())} />
             </Tooltip>
@@ -439,7 +639,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
         <>
           <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, flex: 1, minWidth: 0 }}>
             {query.hasNextPage ? t.threads.loaded(items.length) : t.threads.total(items.length)}
-            {items.length > 0 && <span className="thread-drag-hint"> · {t.threads.dragHint}</span>}
+            {items.length > 0 && !isMobile && !isCoarsePointer && <span className="thread-drag-hint"> · {t.threads.dragHint}</span>}
           </Typography.Text>
           {filterable && (
             <Segmented
@@ -470,7 +670,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   );
 
   return (
-    <Flex vertical className="thread-panel" style={{ height: '100%' }}>
+    <Flex vertical className="thread-panel" style={{ height: '100%', flex: 1, minHeight: 0 }}>
       {toolbar}
       <ThreadContextMenu target={menu} inTrash={inTrash} inJunk={inJunk} onClose={() => setMenu(null)} onOpen={onSelect} runBatch={(a, ids) => void runBatch(a, ids)} />
       <div ref={boxRef} className={`thread-list${dragging ? ' dragging' : ''}`} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>

@@ -151,7 +151,7 @@ function BrandsContent({
         <Typography.Text type="secondary">
           {keyword || source !== 'all' ? p.brandFiltered(rows.length, allRows.length) : p.brandTotal(allRows.length)}
         </Typography.Text>
-        <Flex align="center" gap={8} wrap>
+        <div className="filter-bar">
           <Segmented
             value={source}
             onChange={(v) => setSource(v as SourceFilter)}
@@ -169,7 +169,7 @@ function BrandsContent({
             onChange={(e) => setSearch(e.target.value)}
             style={{ width: 220 }}
           />
-        </Flex>
+        </div>
       </Flex>
 
       <TableFill>
@@ -180,7 +180,7 @@ function BrandsContent({
             rowKey="key"
             dataSource={rows}
             pagination={false}
-            scroll={{ y }}
+            scroll={{ x: 780, y }}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={p.brandEmpty} /> }}
             columns={[
               {
@@ -425,6 +425,7 @@ function BrandModal({
       onOk={() => void handleOk()}
       confirmLoading={busy}
       destroyOnHidden
+      styles={{ body: { maxHeight: 'calc(100dvh - 200px)', overflowY: 'auto' } }}
       okText={t.common.save}
       cancelText={t.common.cancel}
     >

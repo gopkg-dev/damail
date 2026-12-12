@@ -40,6 +40,7 @@ import { useEffect, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 import { api, type AiChannel, type AiChannelStatus, type AiEffort, type AiProvider, type AiSettings, type Insight, type ModelPrice } from '../../api';
 import { InsightCard } from '../../components/Insight';
+import { useIsMobile } from '../../hooks/viewport';
 import { channelModels, reconcileModels, updatePickedModels, type ModelFields } from '../../lib/aiModels';
 import { fromNow } from '../../lib/format';
 import { horizontalForm, tip } from '../../lib/form';
@@ -201,12 +202,12 @@ function SyncModelsModal({
       width={560}
     >
       <Typography.Paragraph type="secondary">{t.aiSettings.pickModels}</Typography.Paragraph>
-      <Flex gap={8} style={{ marginBottom: 12 }}>
+      <Flex gap={8} className="sync-models-toolbar" style={{ marginBottom: 12 }}>
         <Input.Search allowClear placeholder={t.aiSettings.searchModels} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
         <Button onClick={() => select(shown, true)}>{t.aiSettings.selectAll(!!query)}</Button>
         <Button onClick={() => select(shown, false)}>{t.aiSettings.clearAll(!!query)}</Button>
       </Flex>
-      <div style={{ maxHeight: 360, overflow: 'auto' }}>
+      <div style={{ maxHeight: 'min(360px, 45dvh)', overflow: 'auto' }}>
         {shown.length ? (
           <Flex vertical gap={6} role="group">
             {shown.map((m) => (
@@ -225,6 +226,7 @@ function SyncModelsModal({
 
 function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCancel: () => void; onOk: (ch: ChannelDraft) => void }) {
   const { message } = App.useApp();
+  const isMobile = useIsMobile();
   const [form] = Form.useForm<ChannelForm>();
   const provider = Form.useWatch('provider', form) ?? channel.provider;
   const models = Form.useWatch('models', form);
@@ -315,12 +317,25 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
     }
   };
 
+  const providerOptions: { value: AiProvider; label: string }[] = [
+    { value: 'anthropic', label: 'Anthropic Claude' },
+    { value: 'openai', label: t.aiSettings.openaiCompatApi },
+    { value: 'openai-responses', label: t.aiSettings.openaiResponsesApi },
+  ];
+  const onProviderChange = (v: AiProvider) => {
+    // 换服务商后原来的模型列表多半不通用
+    if (v !== channel.provider) form.setFieldValue('models', []);
+    else form.setFieldValue('models', channel.models);
+    setSyncedAt(v !== channel.provider ? null : channel.modelsSyncedAt);
+  };
+
   return (
     <Modal
       open
       title={channel.name ? t.aiSettings.editChannel(channel.name) : t.aiSettings.addChannel}
       okText={t.aiSettings.ok}
       width={760}
+      styles={{ body: { maxHeight: isMobile ? 'calc(100dvh - 228px - var(--sat) - var(--sab))' : 'calc(100dvh - 200px)', overflowY: 'auto' } }}
       onCancel={onCancel}
       onOk={async () => {
         await form.validateFields();
@@ -329,6 +344,7 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
     >
       <Form
         form={form}
+        className="ai-channel-form"
         {...horizontalForm()}
         requiredMark={false}
         initialValues={{
@@ -348,19 +364,11 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
           <Input placeholder={t.aiSettings.namePlaceholder} maxLength={100} />
         </Form.Item>
         <Form.Item name="provider" label={t.aiSettings.provider}>
-          <Segmented
-            options={[
-              { value: 'anthropic', label: 'Anthropic Claude' },
-              { value: 'openai', label: t.aiSettings.openaiCompatApi },
-              { value: 'openai-responses', label: t.aiSettings.openaiResponsesApi },
-            ]}
-            onChange={(v) => {
-              // 换服务商后原来的模型列表多半不通用
-              if (v !== channel.provider) form.setFieldValue('models', []);
-              else form.setFieldValue('models', channel.models);
-              setSyncedAt(v !== channel.provider ? null : channel.modelsSyncedAt);
-            }}
-          />
+          {isMobile ? (
+            <Select options={providerOptions} onChange={onProviderChange} style={{ width: '100%' }} />
+          ) : (
+            <Segmented options={providerOptions} onChange={(v) => onProviderChange(v as AiProvider)} />
+          )}
         </Form.Item>
         <Form.Item
           name="baseUrl"
@@ -409,9 +417,10 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
             {(fields, { add, remove }) => (
               <Flex vertical gap={8}>
                 {fields.map((field) => (
-                  <Flex key={field.key} gap={8} align="start">
+                  <Flex key={field.key} gap={8} align="start" className="ai-header-row">
                     <Form.Item
                       name={[field.name, 'key']}
+                      className="ai-header-key"
                       style={{ width: 220, marginBottom: 0 }}
                       rules={[
                         {
@@ -432,6 +441,7 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
                     </Form.Item>
                     <Form.Item
                       name={[field.name, 'value']}
+                      className="ai-header-val"
                       style={{ flex: 1, marginBottom: 0 }}
                       rules={[{ required: true, whitespace: true, message: t.aiSettings.headerValueRequired }]}
                     >
@@ -463,7 +473,7 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
           label={t.aiSettings.models}
           extra={models?.length ? t.aiSettings.modelsSummary(models.length, syncedAt ? fromNow(syncedAt) : null) : t.aiSettings.modelsEmpty}
         >
-          <Flex gap={8}>
+          <Flex gap={8} className="ai-models-row">
             <Form.Item name="models" noStyle>
               <Select mode="tags" maxTagCount="responsive" placeholder={t.aiSettings.noModels} tokenSeparators={[',', ' ']} open={false} suffixIcon={null} />
             </Form.Item>
@@ -491,7 +501,7 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
           />
         </Form.Item>
         <Form.Item label={t.aiSettings.prices} extra={t.aiSettings.pricesExtra} style={{ marginBottom: 0 }}>
-          <Flex gap={8} align="center" style={{ marginBottom: 8 }}>
+          <Flex gap={8} align="center" wrap style={{ marginBottom: 8 }}>
             <Typography.Text>{t.aiSettings.rate}</Typography.Text>
             <Form.Item name="priceRate" noStyle>
               <InputNumber min={0} max={100} step={0.1} style={{ width: 100 }} />
@@ -506,7 +516,7 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
             rowKey={(m) => m}
             pagination={false}
             dataSource={models ?? []}
-            scroll={{ y: 240 }}
+            scroll={{ x: 520, y: 240 }}
             locale={{ emptyText: t.aiSettings.addModelsFirst }}
             columns={[
               { title: t.aiSettings.model, key: 'model', ellipsis: true, render: (_, m) => m },
@@ -544,6 +554,7 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
 export function AiSettingsPage() {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
   const settings = useQuery({ queryKey: ['ai-settings'], queryFn: () => api<AiSettings>('/api/admin/ai') });
   // 渠道的并发和限流状态，定时刷新
   const channelStatus = useQuery({
@@ -714,15 +725,15 @@ export function AiSettingsPage() {
         translateLanguage: t.aiSettings.defaultLanguage,
       }}
     >
-      <div style={{ padding: 24, height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
+      <div className="page-pad settings-flex-page">
         <Flex align="center" justify="space-between" gap={16} wrap>
-          <div>
+          <div style={{ minWidth: 0, flex: '1 1 200px' }}>
             <Typography.Title level={4} style={{ margin: 0 }}>
               {t.aiSettings.title}
             </Typography.Title>
             <Typography.Text type="secondary">{t.aiSettings.desc}</Typography.Text>
           </div>
-          <Flex align="center" gap={12}>
+          <Flex align="center" gap={12} wrap>
             <Flex align="center" gap={8}>
               <Form.Item name="enabled" valuePropName="checked" noStyle>
                 <Switch />
@@ -832,7 +843,7 @@ export function AiSettingsPage() {
                     title: t.aiSettings.actions,
                     key: 'actions',
                     width: 100,
-                    fixed: 'end',
+                    fixed: isMobile ? undefined : 'end',
                     render: (_, ch) => (
                       <Space size={0}>
                         <Button type="text" size="small" icon={<EditOutlined />} aria-label={t.common.edit} onClick={() => setEditing(ch)} />

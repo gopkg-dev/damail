@@ -108,8 +108,8 @@ export function OverviewPage({ username }: { username: string }) {
   ];
 
   return (
-    <div className="overview-page">
-      <Flex justify="space-between" align="center" wrap gap={12}>
+    <div className="overview-page page-pad">
+      <Flex justify="space-between" align="center" wrap gap={12} className="overview-head">
         <div>
           <Typography.Title level={4} style={{ margin: 0 }}>
             {t.overview.hello(greeting(), username)}
@@ -156,7 +156,7 @@ export function OverviewPage({ username }: { username: string }) {
         </Card>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
+      <div className="overview-tiles">
         {tiles.map((tile) => (
           <button key={tile.title} type="button" className="overview-tile" title={tile.hint} onClick={() => navigate(tile.to)}>
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>
@@ -214,7 +214,7 @@ export function OverviewPage({ username }: { username: string }) {
                     {b.from}
                   </Typography.Text>
                 </div>
-                <Flex vertical align="end" style={{ flex: 'none' }}>
+                <Flex vertical align="end" className="overview-bill-meta" style={{ flex: 'none' }}>
                   {b.amount && <Typography.Text strong>{b.amount}</Typography.Text>}
                   {b.dueDate && (
                     <Typography.Text type={dayjs(b.dueDate).isBefore(dayjs().add(3, 'day')) ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
@@ -234,7 +234,7 @@ export function OverviewPage({ username }: { username: string }) {
 function Row({ onOpen, children }: { onOpen: () => void; children: ReactNode }) {
   return (
     <div className="report-row" role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => e.key === 'Enter' && onOpen()}>
-      <Flex align="center" gap={10} style={{ width: '100%' }}>
+      <Flex align="center" gap={10} style={{ width: '100%', minWidth: 0 }}>
         {children}
       </Flex>
     </div>

@@ -132,7 +132,7 @@ export function AppearancePage({ userId }: { userId: number }) {
           ))}
         </div>
 
-        <Flex align="baseline" justify="space-between" className="appearance-label">
+        <Flex align="baseline" justify="space-between" gap={8} wrap className="appearance-label">
           <span>{t.appearance.accent}</span>
           <span className="appearance-current">{accentLabel(accent)}</span>
         </Flex>
@@ -210,7 +210,7 @@ export function AppearancePage({ userId }: { userId: number }) {
           <a>{t.appearance.previewLink}</a>
         </div>
 
-        <Flex align="center" justify="space-between" className="pref-hint">
+        <Flex align="center" justify="space-between" gap={8} wrap className="pref-hint">
           <span>{t.appearance.localOnly}</span>
           {changed && (
             <a

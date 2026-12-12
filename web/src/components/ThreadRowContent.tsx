@@ -39,7 +39,7 @@ function ThreadHeader({ thread }: { thread: ThreadSummary }) {
 
 function ThreadSubject({ thread }: { thread: ThreadSummary }) {
   return (
-    <div className="line">
+    <div className="line thread-line-subject">
       <Typography.Text strong={thread.unread} className="ellipsis thread-subject">
         {thread.subject || t.threads.noSubject}
       </Typography.Text>

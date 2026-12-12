@@ -146,7 +146,7 @@ function LinkButton({ editor }: { editor: Editor }) {
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             onPressEnter={apply}
-            style={{ width: 240 }}
+            style={{ width: 'min(240px, 60vw)' }}
           />
           <Button size="small" type="primary" onClick={apply}>
             {t.editor.ok}
@@ -579,7 +579,7 @@ export function RichEditor({ value, onChange, onTextChange, editable = true, pla
       }}
     >
       {editor && editable && (
-        <div style={{ borderBottom: `1px solid ${token.colorSplit}` }}>
+        <div className="rich-editor-toolbar-box" style={{ borderBottom: `1px solid ${token.colorSplit}` }}>
           <Toolbar editor={editor} onSourceMode={onSourceMode} />
         </div>
       )}

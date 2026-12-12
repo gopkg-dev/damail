@@ -231,7 +231,7 @@ export function InsightCard({
           </Tag>
         )}
         {insight.needsReply && (
-          <Flex align="center" gap={4}>
+          <Flex align="center" gap={4} wrap style={{ maxWidth: '100%' }}>
             <Tag color="orange" style={{ marginInlineEnd: 0 }} {...link(INSIGHT_LINK.needsReply, t.insight.viewNeedsReply)}>
               {t.insight.needsReply}
             </Tag>
@@ -252,7 +252,7 @@ export function InsightCard({
           </Flex>
         )}
         {!insight.needsReply && insight.replyDismissed && (
-          <Flex align="center" gap={4}>
+          <Flex align="center" gap={4} wrap style={{ maxWidth: '100%' }}>
             <Tag style={{ marginInlineEnd: 0, color: token.colorTextSecondary }}>{t.insight.replyDismissed}</Tag>
             {needsReplyAction && (
               <Tooltip title={t.insight.restoreNeedsReplyTip}>
@@ -270,28 +270,34 @@ export function InsightCard({
             )}
           </Flex>
         )}
-        <Flex align="center" gap={6} style={{ marginInlineStart: 'auto', flex: 'none' }}>
+        <Flex align="center" gap={6} wrap className="insight-card-meta" style={{ marginInlineStart: 'auto', minWidth: 0, maxWidth: '100%' }}>
           <Tooltip title={t.insight.generatedBy(insight.model)}>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, minWidth: 0 }}>
               {insight.model}
             </Typography.Text>
           </Tooltip>
           {reanalyze && (
             <Tooltip title={t.insight.reanalyzeTip}>
-              <Button size="small" type="text" icon={<ReloadOutlined />} loading={reanalyze.running} onClick={reanalyze.start} style={{ fontSize: 12 }}>
+              <Button size="small" type="text" icon={<ReloadOutlined />} loading={reanalyze.running} onClick={reanalyze.start} style={{ fontSize: 12, flex: 'none' }}>
                 {reanalyze.running ? t.insight.reanalyzing : t.insight.reanalyze}
               </Button>
             </Tooltip>
           )}
         </Flex>
       </Flex>
-      {insight.summary && <Typography.Paragraph style={{ marginBottom: rows.length ? 6 : 0 }}>{insight.summary}</Typography.Paragraph>}
+      {insight.summary && (
+        <Typography.Paragraph className="insight-summary" style={{ marginBottom: rows.length ? 6 : 0 }}>
+          {insight.summary}
+        </Typography.Paragraph>
+      )}
       {rows.map(([label, value]) => (
-        <Flex key={label} gap={12} style={{ marginTop: 4 }}>
-          <Typography.Text type="secondary" style={{ width: 64, flex: 'none' }}>
+        <Flex key={label} gap={12} className="insight-row" style={{ marginTop: 4 }}>
+          <Typography.Text type="secondary" className="insight-row-label" style={{ width: 64, flex: 'none' }}>
             {label}
           </Typography.Text>
-          <div style={{ minWidth: 0 }}>{value}</div>
+          <div className="insight-row-value" style={{ minWidth: 0, flex: 1 }}>
+            {value}
+          </div>
         </Flex>
       ))}
     </div>
