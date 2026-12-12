@@ -133,7 +133,7 @@ function encodeCursor(date: Date, id: number) {
 function decodeCursor(cursor?: string): { date: string; id: number } | null {
   if (!cursor) return null;
   const [date, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
-  if (!date || !id || Number.isNaN(Date.parse(date))) return null;
+  if (!date || !id || !Number.isSafeInteger(Number(id)) || Number.isNaN(Date.parse(date))) return null;
   return { date, id: Number(id) };
 }
 
@@ -235,7 +235,7 @@ export async function listThreads(opts: ListOptions): Promise<{ items: ThreadSum
         : sql`
     SELECT * FROM grouped`
     }
-    ${cursor ? sql`WHERE (last_date, latest_id) < (${cursor.date}::timestamptz, ${cursor.id})` : sql``}
+    ${cursor ? sql`WHERE (last_date, latest_id) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)` : sql``}
     ORDER BY last_date DESC, latest_id DESC
     LIMIT ${limit + 1}
   `);
@@ -337,50 +337,99 @@ async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest
   });
 }
 
-/** 扁平邮件搜索（给 Agent 用，不按会话聚合） */
-export async function searchMessages(opts: ListOptions) {
-  const limit = clampLimit(opts.limit, 50);
+export type SearchInclude = 'attachments' | 'text';
+type Copy = { id: number; accountId: number; folder: string; phishing: MessageInsight['phishing'] };
+
+// 扁平搜索只读入库的预览，批量导出时不用逐封回源。
+export async function searchMessages(opts: ListOptions & { dedupe?: boolean; include?: SearchInclude[] }) {
+  const include = new Set(opts.include);
+  const limit = clampLimit(opts.limit, include.has('text') ? 50 : 200);
   const cursor = decodeCursor(opts.cursor);
   const conds = await buildFilters({ ...opts, view: opts.view ?? 'all' });
-  if (cursor) conds.push(sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id})`);
+  const select = () =>
+    db
+      .select({
+        id: messages.id,
+        threadId: messages.threadId,
+        accountId: messages.accountId,
+        accountEmail: accounts.email,
+        folder: folders.path,
+        subject: messages.subject,
+        fromName: messages.fromName,
+        fromAddress: messages.fromAddress,
+        to: messages.to,
+        date: messages.date,
+        snippet: messages.snippet,
+        seen: messages.seen,
+        flagged: messages.flagged,
+        hasAttachments: messages.hasAttachments,
+        category: messageInsights.category,
+        priority: messageInsights.priority,
+        summary: messageInsights.summary,
+        phishing: messageInsights.phishing,
+        attachments: include.has('attachments') ? messages.attachments : sql<null>`NULL`,
+        text: include.has('text') ? messages.textBody : sql<null>`NULL`,
+        truncated: messages.truncated,
+      })
+      .from(messages)
+      .innerJoin(folders, eq(folders.id, messages.folderId))
+      .innerJoin(accounts, eq(accounts.id, messages.accountId))
+      .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id));
 
-  const rows = await db
-    .select({
-      id: messages.id,
-      threadId: messages.threadId,
-      accountId: messages.accountId,
-      accountEmail: accounts.email,
-      folder: folders.path,
-      subject: messages.subject,
-      fromName: messages.fromName,
-      fromAddress: messages.fromAddress,
-      to: messages.to,
-      date: messages.date,
-      snippet: messages.snippet,
-      seen: messages.seen,
-      flagged: messages.flagged,
-      hasAttachments: messages.hasAttachments,
-      category: messageInsights.category,
-      priority: messageInsights.priority,
-      summary: messageInsights.summary,
-      phishing: messageInsights.phishing,
-    })
-    .from(messages)
-    .innerJoin(folders, eq(folders.id, messages.folderId))
-    .innerJoin(accounts, eq(accounts.id, messages.accountId))
-    .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
-    .where(and(...conds))
-    .orderBy(sql`${messages.date} DESC, ${messages.id} DESC`)
-    .limit(limit + 1);
+  let rows: (Awaited<ReturnType<typeof select>>[number] & { copies?: Copy[] })[];
+  let hasMore: boolean;
+  if (opts.dedupe) {
+    // 只合并筛选范围内的副本，分组之后再翻页，避免旧副本在下一页重新出现。
+    const res = await db.execute<{ id: string; seen: boolean; flagged: boolean; copies: Copy[] }>(sql`
+      WITH matched AS (
+        SELECT ${messages.id} AS id, ${messages.date} AS date, ${messages.accountId} AS account_id, ${folders.path} AS folder,
+               ${messages.seen} AS seen, ${messages.flagged} AS flagged, ${messageInsights.phishing} AS phishing,
+               ${sameMailKey(sql`${messages}`, sql`${messages.id}::text`)} AS mail_key
+        FROM ${messages}
+        JOIN ${folders} ON ${folders.id} = ${messages.folderId}
+        JOIN ${accounts} ON ${accounts.id} = ${messages.accountId}
+        LEFT JOIN ${messageInsights} ON ${messageInsights.messageId} = ${messages.id}
+        ${whereSql(conds)}
+      ), grouped AS (
+        SELECT (array_agg(id ORDER BY date DESC, id DESC))[1] AS id, max(date) AS date,
+               bool_and(seen) AS seen, bool_or(flagged) AS flagged,
+               json_agg(json_build_object('id', id, 'accountId', account_id, 'folder', folder, 'phishing', phishing) ORDER BY date DESC, id DESC) AS copies
+        FROM matched GROUP BY mail_key
+      )
+      SELECT id, seen, flagged, copies FROM grouped
+      ${cursor ? sql`WHERE (date, id) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)` : sql``}
+      ORDER BY date DESC, id DESC LIMIT ${limit + 1}
+    `);
+    hasMore = res.rows.length > limit;
+    const groups = res.rows.slice(0, limit);
+    if (!groups.length) return { items: [], nextCursor: null };
+    const found = await select().where(inArray(messages.id, groups.map((g) => Number(g.id))));
+    const byId = new Map(found.map((r) => [r.id, r]));
+    rows = groups.map((g) => ({ ...byId.get(Number(g.id))!, seen: g.seen, flagged: g.flagged, copies: g.copies.slice(1) }));
+  } else {
+    if (cursor) conds.push(sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)`);
+    const found = await select().where(and(...conds)).orderBy(sql`${messages.date} DESC, ${messages.id} DESC`).limit(limit + 1);
+    hasMore = found.length > limit;
+    rows = found.slice(0, limit);
+  }
 
-  const page = rows.slice(0, limit);
-  const risks = await risksFor(page.map((r) => ({ id: r.id, phishing: r.phishing })));
-  const items = page.map(({ phishing: _p, ...r }) => ({
-    ...r,
-    priority: r.priority === 'high' && risks.get(r.id) === 'dangerous' ? 'normal' : r.priority,
-  }));
-  const last = items[items.length - 1];
-  return { items, nextCursor: rows.length > limit && last ? encodeCursor(last.date, last.id) : null };
+  const risks = await risksFor(rows.flatMap((r) => [r, ...(r.copies ?? [])]));
+  const items = rows.map(({ phishing: _p, copies, attachments, text, truncated, ...r }) => {
+    // 各邮箱收到的同一封邮件可能有不同的风险，保留最严重的等级。
+    const levels = [risks.get(r.id), ...(copies ?? []).map((c) => risks.get(c.id))];
+    const risk = levels.includes('dangerous') ? 'dangerous' : levels.find(Boolean);
+    return {
+      ...r,
+      priority: r.priority === 'high' && risk === 'dangerous' ? 'normal' : r.priority,
+      ...(copies ? { copies: copies.map(({ id, accountId, folder }) => ({ id, accountId, folder })) } : {}),
+      ...(risk ? { risk } : {}),
+      ...(include.has('attachments') ? { attachments } : {}),
+      ...(include.has('text') ? { text } : {}),
+      ...(include.size ? { truncated } : {}),
+    };
+  });
+  const last = items.at(-1);
+  return { items, nextCursor: hasMore && last ? encodeCursor(last.date, last.id) : null };
 }
 
 export function inScope(scope: Scope, accountId: number) {
@@ -615,6 +664,7 @@ export async function listAccountsWithStats(scope: Scope) {
       status: accounts.status,
       lastError: accounts.lastError,
       lastSyncAt: accounts.lastSyncAt,
+      syncSinceDays: accounts.syncSinceDays,
       inboxUnread: sql<number>`coalesce((
         SELECT sum(f.unread_count) FROM folders f
         WHERE f.account_id = "accounts"."id" AND (f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX')

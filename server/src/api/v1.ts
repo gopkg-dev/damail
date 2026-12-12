@@ -39,10 +39,11 @@ import {
   unreadMessageIds,
   searchContacts,
   searchMessages,
+  type SearchInclude,
   type View,
 } from '../services/mail.js';
 import { L, pickLocale } from '../i18n/index.js';
-import { addIgnored, isIgnoredSender, listIgnored, removeIgnored } from '../services/contacts.js';
+import { addIgnored, isIgnoredSender, listContacts, listIgnored, removeIgnored } from '../services/contacts.js';
 import { getAiConfig } from '../services/ai.js';
 import { enqueue } from '../services/jobs.js';
 
@@ -134,6 +135,10 @@ const INLINE_SAFE = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|text\/pl
 export const v1Routes = new Hono<AppEnv>()
   .use(requireAuth('read'))
   .route('/ignored-senders', ignoreListRoutes)
+  .get('/me', (c) => {
+    const { kind, scopes, scope, apiKeyId } = c.var.auth;
+    return c.json({ kind, scopes, accountIds: scope.accountIds, ...(apiKeyId ? { keyId: apiKeyId } : {}) });
+  })
   .get('/accounts', async (c) => c.json(await listAccountsWithStats(c.var.auth.scope)))
   .get('/folders', async (c) => c.json(await listFolders(c.var.auth.scope, num(c.req.query('account')))))
   .get('/stats', async (c) => c.json(await getStats(c.var.auth.scope)))
@@ -160,6 +165,8 @@ export const v1Routes = new Hono<AppEnv>()
     return c.json(
       await searchMessages({
         scope: c.var.auth.scope,
+        dedupe: c.req.query('dedupe') === '1',
+        include: c.req.query('include')?.split(',').filter((x): x is SearchInclude => x === 'attachments' || x === 'text'),
         view: view && VIEWS.has(view) ? view : undefined,
         accountId: num(c.req.query('account')),
         folderId: num(c.req.query('folder')),
@@ -240,7 +247,20 @@ export const v1Routes = new Hono<AppEnv>()
   })
   .get('/contacts', async (c) => {
     const q = c.req.query('q')?.trim();
-    return c.json(q ? await searchContacts(c.var.auth.scope, q) : []);
+    const page = num(c.req.query('page'));
+    if (!page) return c.json(q ? await searchContacts(c.var.auth.scope, q) : []);
+    const pageSize = Math.min(Math.max(num(c.req.query('pageSize')) ?? 50, 1), 200);
+    const sort = c.req.query('sort');
+    return c.json(
+      await listContacts(c.var.auth.scope, {
+        q,
+        ignored: c.req.query('ignored') === '1',
+        people: c.req.query('people') === '1',
+        sort: sort === 'recent' || sort === 'sent' ? sort : 'count',
+        offset: (Math.max(1, page) - 1) * pageSize,
+        limit: pageSize,
+      }),
+    );
   })
 
   // ---- 整理邮件（organize）----
