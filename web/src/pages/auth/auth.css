@@ -82,6 +82,15 @@
   margin-inline-end: 8px;
   color: var(--ant-color-text-quaternary);
 }
+/* 浏览器自动填充会用 UA 样式覆盖输入框底色与文字色。
+ * 保留柔和的自动填充提示，同时让用户名和密码随当前明暗主题配色。
+ * 仅作用于登录 / 初始化表单的原生输入框，不影响外层下划线和校验状态。 */
+.auth-form input:is(:autofill, :-webkit-autofill) {
+  -webkit-text-fill-color: var(--ant-color-text);
+  caret-color: var(--ant-color-text);
+  box-shadow: inset 0 0 0 1000px var(--ant-color-bg-container);
+  box-shadow: inset 0 0 0 1000px color-mix(in srgb, var(--mh-accent) 8%, var(--ant-color-bg-container));
+}
 .auth-caps {
   display: inline-flex;
   gap: 4px;
