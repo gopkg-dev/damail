@@ -67,6 +67,21 @@ body,
 .thread-list .thread-item {
   margin-right: 14px;
 }
+.thread-panel {
+  container-type: inline-size;
+}
+.thread-selected-count,
+.thread-date-compact {
+  display: none;
+}
+@container (max-width: 280px) {
+  .thread-selected-label {
+    display: none;
+  }
+  .thread-selected-count {
+    display: inline;
+  }
+}
 /* 拖选时不选中文字、头像图片不能被拖走 */
 .thread-list.dragging {
   user-select: none;
@@ -178,27 +193,78 @@ body,
   white-space: nowrap;
   min-width: 0;
 }
+.thread-content {
+  padding-left: 14px;
+}
+.thread-content .line + .line {
+  margin-top: 2px;
+}
+.thread-header {
+  position: relative;
+  white-space: nowrap;
+}
+.thread-header time {
+  flex: none;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+.thread-header .unread-dot {
+  position: absolute;
+  left: -14px;
+}
+.thread-sender,
+.thread-preview > .thread-snippet,
+.thread-preview > .waiting-line {
+  flex: 1;
+}
+.thread-item .thread-snippet {
+  font-size: 13px;
+}
 .thread-item .thread-subject {
   flex: 1 1 0;
-  /* 标签多、列表窄时主题至少保留这么宽，标签被截掉 */
-  min-width: 40%;
+  min-width: 50%;
 }
 .thread-item .waiting-line {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+/* 按扣除邮箱后的剩余宽度收起提醒文案，优先保留到期提示。 */
+@container (max-width: 260px) {
+  .waiting-scheduled .waiting-reminder-text {
+    display: none;
+  }
+}
+@container (max-width: 180px) {
+  .waiting-due .waiting-reminder-text {
+    display: none;
+  }
 }
 .thread-tags {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex: 0 1 auto;
   min-width: 0;
+  /* 只展示第一排能完整放下的标签，避免右边露出半个标签。 */
+  max-height: 22px;
   overflow: hidden;
 }
+.thread-tags:empty {
+  display: none;
+}
+.thread-tags .ant-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* 所属邮箱：色点 + 灰字，不和分类标签抢视线 */
-.thread-account {
+.thread-account,
+.thread-source {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -213,11 +279,71 @@ body,
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.thread-account i {
+.thread-account i,
+.thread-source i {
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
+}
+.thread-source {
+  max-width: min(42%, 120px);
+  min-width: 0;
+}
+.thread-info {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  font-family: inherit;
+  border: none;
+  border-radius: 4px;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+}
+.thread-source:hover,
+.thread-source:focus-visible {
+  color: var(--ant-color-text-secondary);
+}
+.thread-info:focus-visible {
+  outline: 2px solid var(--ant-color-primary-border);
+  outline-offset: 2px;
+}
+.thread-source-more {
+  flex: none;
+}
+/* 手机和拖窄后的分栏使用同一套规则，始终给摘要留出空间。 */
+@container (max-width: 340px) {
+  .thread-drag-hint,
+  .thread-date-full {
+    display: none;
+  }
+  .thread-date-compact {
+    display: inline;
+  }
+  .thread-header .thread-count {
+    font-size: 12px;
+  }
+  .thread-list .thread-item {
+    margin-inline: 3px 10px;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .thread-content .line {
+    gap: 4px;
+  }
+  .thread-source {
+    gap: 3px;
+  }
+}
+@media (pointer: coarse) {
+  .thread-drag-hint {
+    display: none;
+  }
+  .thread-info {
+    min-height: 28px;
+    margin-block: -3px;
+  }
 }
 .thread-item .unread-dot {
   width: 8px;
