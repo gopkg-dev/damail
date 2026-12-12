@@ -9,6 +9,7 @@ import { providerIconDomain } from '../../lib/format';
 import { tip } from '../../lib/form';
 import { api, type Account, type OAuthProvider, type Provider, type SendAlias } from '../../api';
 import { OAUTH_META, OAUTH_PROVIDERS, oauthProviderOf, startOAuth, useOAuthConfig } from './OAuth';
+import { useIsMobile } from '../../hooks/viewport';
 import { t } from '../../i18n';
 
 type Values = {
@@ -77,7 +78,7 @@ function OAuthProviderRow({ provider, onConfigure }: { provider: OAuthProvider; 
   const ready = Boolean(cfg.data?.clientId && cfg.data.hasSecret);
   return (
     <div className="oauth-provider">
-      <Flex align="center" gap={12}>
+      <Flex align="center" gap={12} className="oauth-provider-head">
         <span className="channel-type-icon" style={{ width: 40, height: 40, fontSize: 20, background: meta.brand }}>
           {meta.icon}
         </span>
@@ -169,6 +170,7 @@ function HistoryRange({ value = 90, onChange }: { value?: number; onChange?: (da
 export function AccountForm({ open, account, onClose }: { open: boolean; account: Account | null; onClose: () => void }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const [form] = Form.useForm<Values>();
   const [mode, setMode] = useState<Mode>('direct');
@@ -297,10 +299,17 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
       onCancel={onClose}
       width={720}
       destroyOnHidden
-      styles={{ body: { maxHeight: 'calc(100vh - 240px)', overflow: 'auto', marginInline: -24, paddingInline: 24 } }}
+      styles={{
+        body: {
+          maxHeight: isMobile ? 'calc(100dvh - 228px - var(--sat) - var(--sab))' : 'calc(100dvh - 240px)',
+          overflowY: 'auto',
+          marginInline: -24,
+          paddingInline: 24,
+        },
+      }}
       footer={
         direct || isOAuth ? (
-          <Flex justify="space-between" gap={8}>
+          <Flex justify="space-between" gap={8} wrap>
             {direct ? (
               <Button icon={<ApiOutlined />} loading={testing} onClick={test}>
                 {t.accountForm.testConnection}
@@ -308,7 +317,7 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
             ) : (
               <span />
             )}
-            <Space>
+            <Space wrap>
               <Button onClick={onClose}>{t.common.cancel}</Button>
               <Button type="primary" loading={saving} onClick={save}>
                 {account ? t.common.save : t.accountForm.add}
@@ -457,7 +466,7 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
               {(fields, { add, remove }) => (
                 <Flex vertical gap={8}>
                   {fields.map((field) => (
-                    <Flex key={field.key} gap={8} align="start">
+                    <Flex key={field.key} gap={8} align="start" className="account-alias-row">
                       <Form.Item
                         name={[field.name, 'email']}
                         dependencies={['email', ...fields.filter((f) => f.name !== field.name).map((f) => ['aliases', f.name, 'email'])]}
@@ -515,12 +524,12 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
             </Form.Item>
             {/* Graph 账户不用 IMAP/SMTP，服务器字段仍保留在表单里（隐藏），保存时原样带回 */}
             <Form.Item label={t.accountForm.imap} tooltip={tip(t.accountForm.imapTip)} hidden={isGraph}>
-              <Flex gap={8} align="center">
+              <Flex gap={8} align="center" className="account-server-row">
                 <Form.Item name="imapHost" noStyle rules={[{ required: true, message: t.accountForm.imapHostRequired }]}>
-                  <Input placeholder="imap.example.com" />
+                  <Input className="account-server-host" placeholder="imap.example.com" />
                 </Form.Item>
                 <Form.Item name="imapPort" noStyle rules={[{ required: true, message: t.accountForm.imapPortRequired }]}>
-                  <InputNumber min={1} max={65535} placeholder={t.accountForm.port} style={{ width: 96, flex: 'none' }} />
+                  <InputNumber className="account-server-port" min={1} max={65535} placeholder={t.accountForm.port} style={{ width: 96, flex: 'none' }} />
                 </Form.Item>
                 <Form.Item name="imapSecure" valuePropName="checked" noStyle>
                   <Checkbox style={{ flex: 'none' }}>SSL/TLS</Checkbox>
@@ -528,12 +537,12 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
               </Flex>
             </Form.Item>
             <Form.Item label={t.accountForm.smtp} tooltip={tip(t.accountForm.smtpTip)} hidden={isGraph}>
-              <Flex gap={8} align="center">
+              <Flex gap={8} align="center" className="account-server-row">
                 <Form.Item name="smtpHost" noStyle>
-                  <Input placeholder="smtp.example.com" />
+                  <Input className="account-server-host" placeholder="smtp.example.com" />
                 </Form.Item>
                 <Form.Item name="smtpPort" noStyle>
-                  <InputNumber min={1} max={65535} placeholder={t.accountForm.port} style={{ width: 96, flex: 'none' }} />
+                  <InputNumber className="account-server-port" min={1} max={65535} placeholder={t.accountForm.port} style={{ width: 96, flex: 'none' }} />
                 </Form.Item>
                 <Form.Item name="smtpSecure" valuePropName="checked" noStyle>
                   <Checkbox style={{ flex: 'none' }}>SSL/TLS</Checkbox>

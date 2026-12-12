@@ -106,9 +106,9 @@ function RulesForm({ data, save }: { data: SecuritySettingsResponse; save: Retur
           <div className="setting-rows">
             <SettingRow title={p.thresholds} desc={p.thresholdsDesc}>
               <Flex vertical gap={4}>
-                <Space wrap size={16}>
+                <Space wrap size={[16, 8]}>
                   {(['suspicious', 'dangerous'] as const).map((key) => (
-                    <Space key={key} size={8}>
+                    <Space key={key} size={8} wrap>
                       <Typography.Text>{p[key]}</Typography.Text>
                       <InputNumber
                         min={1}

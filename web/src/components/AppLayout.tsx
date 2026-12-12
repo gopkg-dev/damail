@@ -37,8 +37,10 @@ import {
   StarOutlined,
   UserOutlined,
   MenuFoldOutlined,
+  MenuOutlined,
   MessageOutlined,
   MenuUnfoldOutlined,
+  CloseOutlined,
   UnorderedListOutlined,
   AccountBookOutlined,
   CarOutlined,
@@ -56,13 +58,14 @@ import {
   HistoryOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Dropdown, Flex, Layout, Menu, Tooltip, theme, type MenuProps } from 'antd';
+import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Drawer, Dropdown, Flex, Layout, Menu, Tooltip, theme, type MenuProps } from 'antd';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, type AccountSummary, type CurrentUser, type Folder } from '../api';
 import { t } from '../i18n';
 import { useAccounts, useCategories, useDraftList, useFolders, useLabels, useLiveEvents, usePendingDrafts, useStats } from '../hooks/data';
 import { useNewRelease } from '../hooks/updates';
+import { useViewport } from '../hooks/viewport';
 import { DRAFT_TABS, defaultDraftTab } from '../pages/OutboxPage';
 import { accountIconDomain, colorFor, folderLabel, sortFolders } from '../lib/format';
 import { defaultSenderId } from '../lib/accountOrder';
@@ -245,11 +248,19 @@ function Shell({ username }: { username: string }) {
     failed: useDraftList('failed').data?.length ?? 0,
   };
   const { token } = theme.useToken();
+  const { isMobile, isTablet, isDesktop } = useViewport();
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
   const qc = useQueryClient();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
+  const keepTabletDrawerRef = useRef(false);
+  const [drawerSection, setDrawerSection] = useState<PanelSection>(() => {
+    const initial = sectionOf(location.pathname);
+    return hasPanel(initial) ? initial : 'mail';
+  });
   // 手动收起/展开记在本地；窗口变窄时自动收起的不记
   const toggleCollapsed = (next: boolean) => {
     setCollapsed(next);
@@ -275,8 +286,9 @@ function Shell({ username }: { username: string }) {
     writeAssistantPref(ASSISTANT_EXPANDED_KEY, v ? '1' : null);
     setAssistantExpanded(v);
   };
-  const assistantFull = assistantOpen && assistantExpanded;
-  // 展开时跳到别的页面（点引用的邮件、点图标栏）就收成小窗，让出内容区
+  // 移动端助手以全屏浮层显示，绝不隐藏底下的 .app-canvas
+  const assistantFull = !isMobile && assistantOpen && assistantExpanded;
+  // 展开时跳到别的页面（点引用的邮件、点图标栏）就收成小窗，让出内容区；同时自动收起移动/平板导航抽屉
   const navKey = location.pathname + location.search;
   const lastNav = useRef(navKey);
   const fullRef = useRef(assistantFull);
@@ -285,7 +297,17 @@ function Shell({ username }: { username: string }) {
     if (lastNav.current === navKey) return;
     lastNav.current = navKey;
     if (fullRef.current) expandAssistant(false);
+    setMobileDrawerOpen(false);
+    if (keepTabletDrawerRef.current) {
+      keepTabletDrawerRef.current = false;
+    } else {
+      setTabletDrawerOpen(false);
+    }
   }, [navKey]);
+  useEffect(() => {
+    if (!isMobile) setMobileDrawerOpen(false);
+    if (!isTablet) setTabletDrawerOpen(false);
+  }, [isMobile, isTablet]);
   const accounts = useAccounts();
   const folders = useFolders();
   const stats = useStats();
@@ -349,6 +371,21 @@ function Shell({ username }: { username: string }) {
     lastPath.current[section] = location.pathname + location.search;
   }, [section, location.pathname, location.search]);
   const openSection = (next: Section) => {
+    if (isTablet) {
+      if (hasPanel(next)) {
+        if (next === section) {
+          setTabletDrawerOpen((v) => !v);
+        } else {
+          keepTabletDrawerRef.current = true;
+          setTabletDrawerOpen(true);
+          navigate(lastPath.current[next]);
+        }
+        return;
+      }
+      setTabletDrawerOpen(false);
+      if (next !== section) navigate(lastPath.current[next]);
+      return;
+    }
     if (collapsed && hasPanel(next)) toggleCollapsed(false);
     if (next !== section) navigate(lastPath.current[next]);
   };
@@ -637,6 +674,11 @@ function Shell({ username }: { username: string }) {
     if (key !== selectedKey) setPendingKey(key);
     navigate(url);
   };
+  const onDrawerMenuClick: MenuProps['onClick'] = (info) => {
+    onClick(info);
+    setMobileDrawerOpen(false);
+    setTabletDrawerOpen(false);
+  };
 
   // 侧栏右键菜单：按菜单项算出名称、筛选条件、未读数
   const [navMenu, setNavMenu] = useState<NavMenuTarget | null>(null);
@@ -720,10 +762,163 @@ function Shell({ username }: { username: string }) {
   };
 
   const panelHidden = collapsed || !hasPanel(section) || assistantFull;
+  const panelVisible = isDesktop ? !panelHidden : isTablet ? tabletDrawerOpen && hasPanel(section) : false;
   // 在别的分区或者面板收起时看不到未读数，在「邮件」图标上挂个红点
-  const mailDot = (panelHidden || section !== 'mail') && totalUnread > 0;
+  const mailDot = (!panelVisible || section !== 'mail') && totalUnread > 0;
+  const mobileMenuDot = (section !== 'mail' && totalUnread > 0) || pendingCount > 0 || Boolean(newRelease);
+  // 移动端查看单封会话时由 ThreadView 接管顶部返回栏，隐藏壳层顶栏避免双顶栏
+  const hideMobileTopbar = isMobile && location.pathname === '/mail' && Boolean(params.get('thread'));
   const startCompose = () => compose({ mode: 'new', accountId: Number(params.get('account')) || defaultSenderId(accounts.data) });
   const current = SECTIONS.find((x) => x.key === section)!;
+
+  const mobileTitle = useMemo(() => {
+    const subpageTitles: Record<string, string> = {
+      '/ai/models': t.layout.ai.models,
+      '/ai/analysis': t.layout.ai.mailAnalysis,
+      '/ai/labels': t.layout.ai.labels,
+      '/ai/rules': t.layout.ai.rules,
+      '/ai/prompts': t.layout.ai.prompts,
+      '/ai/requests': t.layout.ai.requests,
+      '/ai/stats': t.layout.ai.stats,
+      '/security': t.layout.security.mode,
+      '/security/rules': t.layout.security.rules,
+      '/security/brands': t.layout.security.brands,
+      '/security/trusted': t.layout.security.trusted,
+      '/notify/channels': t.layout.notify.channels,
+      '/notify/deliveries': t.layout.notify.deliveries,
+      '/settings/appearance': t.layout.settings.appearance,
+      '/settings/language': t.layout.settings.language,
+      '/settings/accounts': t.layout.settings.accounts,
+      '/settings/oauth': t.layout.settings.oauthApps,
+      '/settings/proxies': t.layout.settings.proxies,
+      '/settings/mcp': t.layout.settings.mcp,
+      '/settings/api': t.layout.settings.apiKey,
+      '/settings/mcp-oauth': t.layout.settings.oauthSettings,
+      '/settings/mcp-authorizations': t.layout.settings.oauthGrants,
+      '/settings/about': t.layout.settings.about,
+      '/settings/changelog': t.layout.settings.changelog,
+    };
+    const subpage = subpageTitles[location.pathname];
+    if (subpage) return subpage;
+    if (location.pathname === '/outbox') {
+      const tab = (params.get('tab') ?? defaultDraftTab(pendingCount)) as (typeof DRAFT_TABS)[number]['key'];
+      return t.outbox.tabs[tab] ?? t.layout.sections.drafts;
+    }
+    if (location.pathname === '/mail') {
+      const folderId = params.get('folder');
+      if (folderId) {
+        const f = folders.data?.find((x) => String(x.id) === folderId);
+        if (f) {
+          const acc = accounts.data?.find((a) => a.id === f.accountId);
+          return acc ? `${acc.name} · ${folderLabel(f)}` : folderLabel(f);
+        }
+      }
+      const q = params.get('q') ?? '';
+      const aiMode = params.get('ai') === '1' && Boolean(q);
+      const accountId = params.get('account');
+      if (!aiMode && !accountId) {
+        const category = categoryOfQuery(q);
+        if (category) return CATEGORY_META[category]?.label ?? category;
+        const lblName = labelOfQuery(q);
+        if (lblName) {
+          const label = labels.data?.find((l) => labelHasName(l, lblName));
+          return label ? labelName(label) : lblName;
+        }
+      }
+      if (accountId) {
+        const acc = accounts.data?.find((a) => String(a.id) === accountId);
+        if (acc) return acc.name;
+      }
+      const view = params.get('view') ?? 'inbox';
+      const mailViews: Record<string, string> = {
+        inbox: t.layout.mail.inbox,
+        important: t.layout.mail.important,
+        waiting: t.layout.mail.waiting,
+        unread: t.layout.mail.unread,
+        starred: t.layout.mail.starred,
+        sent: t.layout.mail.sent,
+        junk: t.layout.mail.junk,
+        risky: t.layout.mail.risky,
+        all: t.layout.mail.all,
+      };
+      return mailViews[view] ?? t.layout.sections.mail;
+    }
+    return t.layout.sections[section];
+  }, [location.pathname, params, pendingCount, folders.data, accounts.data, labels.data, section]);
+
+  const effectiveOpenKeys = [
+    ...openKeys,
+    ...(selectedKey.startsWith('cat:') && !openKeys.includes('cats') ? ['cats'] : []),
+    ...(selectedKey.startsWith('lbl:') && !openKeys.includes('lbls') ? ['lbls'] : []),
+  ];
+
+  const accountDropdownMenu: MenuProps = {
+    items: [
+      { type: 'group', label: t.layout.admin(username) },
+      { key: 'settings', icon: <UserOutlined />, label: t.layout.accountSettings },
+      { type: 'divider' },
+      { key: 'logout', icon: <LogoutOutlined />, label: t.layout.logout, danger: true },
+      { type: 'divider' },
+      // 版本号和更新日志入口，点了去「关于」页的更新日志
+      {
+        key: 'changelog',
+        icon: <InfoCircleOutlined />,
+        label: (
+          <>
+            <span className="menu-version">{t.layout.versionItem(APP_VERSION)}</span>
+            {newDot}
+          </>
+        ),
+      },
+    ],
+    onClick: ({ key }) => {
+      if (key === 'logout') void logout();
+      else if (key === 'changelog') navigate(CHANGELOG_PATH);
+      else setSettingsOpen(true);
+    },
+  };
+
+  const openMobileDrawer = () => {
+    setDrawerSection(hasPanel(section) ? section : 'mail');
+    setMobileDrawerOpen(true);
+  };
+
+  const mobileRailItem = (x: (typeof SECTIONS)[number]) => {
+    const panel = hasPanel(x.key);
+    const isActive = panel && x.key === drawerSection;
+    const isCurrent = x.key === section;
+    return (
+      <button
+        key={x.key}
+        type="button"
+        className={`mobile-drawer-rail-item${isActive ? ' active' : ''}${isCurrent ? ' is-current' : ''}`}
+        title={t.layout.sections[x.key]}
+        aria-current={isCurrent ? 'page' : undefined}
+        onClick={() => {
+          if (hasPanel(x.key)) {
+            setDrawerSection(x.key);
+          } else {
+            setMobileDrawerOpen(false);
+            if (x.key !== section) navigate(lastPath.current[x.key]);
+          }
+        }}
+      >
+        <Badge
+          dot={(x.key === 'mail' && totalUnread > 0) || (x.key === 'settings' && Boolean(newRelease))}
+          count={x.key === 'drafts' ? pendingCount : undefined}
+          color={x.key === 'drafts' && pendingCount ? token.colorWarning : undefined}
+          size="small"
+          title={x.key === 'drafts' && pendingCount ? t.layout.pendingApproval(pendingCount) : undefined}
+          offset={x.key === 'drafts' ? [4, 0] : [-1, 2]}
+        >
+          <span className="rail-icon">{x.icon}</span>
+        </Badge>
+        <span className="rail-label">
+          {(x.key === 'subscriptions' || x.key === 'contacts' || x.key === 'notify' ? t.layout.railShort[x.key] : null) ?? t.layout.sections[x.key]}
+        </span>
+      </button>
+    );
+  };
 
   const railItem = (x: (typeof SECTIONS)[number]) => (
     <button
@@ -805,7 +1000,7 @@ function Shell({ username }: { username: string }) {
 
   useLayoutEffect(() => {
     measureRail();
-  }, [railCompact, measureRail]);
+  }, [railCompact, isMobile, measureRail]);
 
   useEffect(() => {
     const el = railScrollRef.current;
@@ -813,143 +1008,278 @@ function Shell({ username }: { username: string }) {
     const ro = new ResizeObserver(measureRail);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [measureRail]);
+  }, [measureRail, isMobile]);
+
+  const settingsSection = SECTIONS.find((x) => x.key === 'settings')!;
 
   return (
-    <Layout hasSider className="app-shell" style={{ height: '100%' }}>
-      <Flex
-        vertical
-        align="center"
-        component="nav"
-        aria-label={t.layout.mainNav}
-        className={`app-rail${railCompact ? ' rail-compact' : ''}`}
-        style={{ width: RAIL_WIDTH, flex: 'none', height: '100%' }}
-      >
-        <Flex align="center" justify="center" style={{ height: 56, flex: 'none' }}>
-          <Link to="/" className="app-logo" aria-label={t.layout.backHome} title={t.layout.sections.home}>
-            <MailFilled />
-          </Link>
+    <Layout hasSider={!isMobile} className={`app-shell${isMobile ? ' is-mobile' : ''}${isTablet ? ' is-tablet' : ''}`} style={{ height: '100%' }}>
+      {!isMobile && (
+        <Flex
+          vertical
+          align="center"
+          component="nav"
+          aria-label={t.layout.mainNav}
+          className={`app-rail${railCompact ? ' rail-compact' : ''}`}
+          style={{ width: RAIL_WIDTH, flex: 'none', height: '100%' }}
+        >
+          <Flex align="center" justify="center" style={{ height: 56, flex: 'none' }}>
+            <Link
+              to="/"
+              className="app-logo"
+              aria-label={t.layout.backHome}
+              title={t.layout.sections.home}
+              onClick={() => isTablet && setTabletDrawerOpen(false)}
+            >
+              <MailFilled />
+            </Link>
+          </Flex>
+          {/* 面板收起或平板模式下写邮件按钮挪到图标栏 */}
+          {(collapsed || isTablet) && section === 'mail' && (
+            <Tooltip title={t.layout.compose} placement="right">
+              <Button
+                type="primary"
+                aria-label={t.layout.compose}
+                icon={<EditOutlined />}
+                disabled={!accounts.data?.length}
+                style={{ width: 40, height: 40, marginBottom: 8, flex: 'none' }}
+                onClick={() => {
+                  if (isTablet) setTabletDrawerOpen(false);
+                  startCompose();
+                }}
+              />
+            </Tooltip>
+          )}
+          {/* 入口多，窗口矮时这一段可以滚动，设置和头像始终在底部 */}
+          <Flex ref={railScrollRef} vertical align="center" gap={4} className="rail-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}>
+            {railSections.map((x) => (
+              <Fragment key={x.key}>
+                {GROUP_START.includes(x.key) && <div className="rail-sep" role="separator" />}
+                {railItem(x)}
+              </Fragment>
+            ))}
+          </Flex>
+          {((isDesktop && collapsed) || isTablet) && hasPanel(section) && (
+            <Tooltip title={isTablet && tabletDrawerOpen ? t.layout.collapseMenu : t.layout.expandMenu} placement="right">
+              <Button
+                type="text"
+                aria-label={isTablet && tabletDrawerOpen ? t.layout.collapseMenu : t.layout.expandMenu}
+                aria-expanded={isTablet ? tabletDrawerOpen : undefined}
+                icon={isTablet && tabletDrawerOpen ? <MenuFoldOutlined style={{ fontSize: 16 }} /> : <MenuUnfoldOutlined style={{ fontSize: 16 }} />}
+                onClick={() => (isTablet ? setTabletDrawerOpen((v) => !v) : toggleCollapsed(false))}
+              />
+            </Tooltip>
+          )}
+          {/* AI 助手入口放在图标栏，不再浮在内容上挡住分页和按钮 */}
+          <Flex ref={railBottomRef} vertical align="center" gap={4} style={{ paddingTop: 4, flex: 'none' }}>
+            <button
+              type="button"
+              className={`rail-item${assistantOpen ? ' active' : ''}`}
+              title={t.layout.assistantTitle}
+              aria-pressed={assistantOpen}
+              onClick={() => {
+                if (isTablet) setTabletDrawerOpen(false);
+                setAssistantOpen(!assistantOpen);
+              }}
+              onPointerEnter={preloadAssistant}
+            >
+              <span className="rail-icon">
+                <MessageOutlined />
+              </span>
+              <span className="rail-label">{t.layout.railShort.assistant ?? t.layout.assistant}</span>
+            </button>
+            {railItem(settingsSection)}
+          </Flex>
+          <Dropdown trigger={['click']} placement="topLeft" menu={accountDropdownMenu}>
+            <Button type="text" aria-label={t.layout.accountMenu(username)} style={{ width: 44, height: 44, padding: 0, margin: '8px 0 12px', flex: 'none' }}>
+              <Avatar size={30} style={{ background: colorFor(username) }}>
+                {username.slice(0, 1).toUpperCase()}
+              </Avatar>
+            </Button>
+          </Dropdown>
         </Flex>
-        {/* 面板收起时写邮件按钮挪到图标栏 */}
-        {collapsed && section === 'mail' && (
-          <Tooltip title={t.layout.compose} placement="right">
-            <Button
-              type="primary"
-              aria-label={t.layout.compose}
-              icon={<EditOutlined />}
-              disabled={!accounts.data?.length}
-              style={{ width: 40, height: 40, marginBottom: 8, flex: 'none' }}
-              onClick={startCompose}
+      )}
+      {isDesktop && (
+        <Layout.Sider
+          width={siderWidth}
+          collapsedWidth={0}
+          collapsible
+          trigger={null}
+          collapsed={panelHidden}
+          onCollapse={(next, type) => (type === 'responsive' ? setCollapsed(next) : toggleCollapsed(next))}
+          breakpoint="lg"
+          theme="light"
+          className="app-sider"
+          style={{ transition: resizing ? 'none' : undefined }}
+        >
+          {/* 固定内容宽度，收起动画时菜单不被挤压换行；按分区重建，切换分区或面板出现时菜单淡入滑入 */}
+          <Flex key={section} vertical className="app-sider-inner" style={{ height: '100%', width: siderWidth }}>
+            <Flex align="center" style={{ height: 56, padding: '0 10px 0 18px', flex: 'none' }}>
+              <span className="app-nav-title" style={{ flex: 1 }}>
+                {t.layout.sections[current.key]}
+              </span>
+              <Tooltip title={t.layout.collapseMenu}>
+                <Button
+                  type="text"
+                  size="small"
+                  aria-label={t.layout.collapseMenu}
+                  icon={<MenuFoldOutlined />}
+                  onClick={() => toggleCollapsed(true)}
+                  style={{ color: token.colorTextTertiary }}
+                />
+              </Tooltip>
+            </Flex>
+            {section === 'mail' && (
+              <Button
+                type="primary"
+                icon={<EditOutlined />}
+                disabled={!accounts.data?.length}
+                onClick={startCompose}
+                className="compose-button"
+                style={{ margin: '0 8px 8px', flex: 'none' }}
+              >
+                {t.layout.compose}
+              </Button>
+            )}
+            <ConfigProvider theme={{ components: { Menu: navMenuTokens(componentSize, radiusScale) } }}>
+              <Menu
+                // 固定 id：菜单项的 data-menu-id 是「app-nav-<key>」，右键菜单靠它找到点的是哪一项
+                id="app-nav"
+                className="app-nav"
+                onContextMenu={onNavContextMenu}
+                mode="inline"
+                items={hasPanel(section) ? items[section] : []}
+                selectedKeys={[pendingKey ?? selectedKey]}
+                // 选中某个分类 / 标签时自动展开对应的分组
+                openKeys={effectiveOpenKeys}
+                onOpenChange={onOpenChange}
+                onClick={onClick}
+                style={{ borderInlineEnd: 0, flex: 1, minHeight: 0, overflow: 'auto' }}
+              />
+            </ConfigProvider>
+          </Flex>
+          {!panelHidden && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t.layout.resizeMenu}
+              aria-valuemin={SIDER_MIN}
+              aria-valuemax={SIDER_MAX}
+              aria-valuenow={siderWidth}
+              tabIndex={0}
+              title={t.layout.resizeHint}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                const left = e.currentTarget.parentElement!.getBoundingClientRect().left;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setResizing(true);
+                const el = e.currentTarget;
+                const move = (ev: PointerEvent) => setSiderWidth(clampWidth(ev.clientX - left));
+                const up = (ev: PointerEvent) => {
+                  el.removeEventListener('pointermove', move);
+                  el.removeEventListener('pointerup', up);
+                  el.removeEventListener('pointercancel', up);
+                  setResizing(false);
+                  resize(ev.clientX - left);
+                };
+                el.addEventListener('pointermove', move);
+                el.addEventListener('pointerup', up);
+                el.addEventListener('pointercancel', up);
+              }}
+              onDoubleClick={() => resize(SIDER_DEFAULT)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  resize(siderWidth + (e.key === 'ArrowRight' ? 16 : -16));
+                }
+              }}
+              // 悬停交给 CSS :hover；不用 pointerenter/leave 记状态，否则鼠标停在拖动条上时面板被隐藏（切到没有子菜单的页面），
+              // 收不到 pointerleave，面板再出现时细线会一直亮着
+              className={`sider-resize${resizing ? ' active' : ''}`}
             />
-          </Tooltip>
-        )}
-        {/* 入口多，窗口矮时这一段可以滚动，设置和头像始终在底部 */}
-        <Flex ref={railScrollRef} vertical align="center" gap={4} className="rail-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}>
-          {railSections.map((x) => (
-            <Fragment key={x.key}>
-              {GROUP_START.includes(x.key) && <div className="rail-sep" role="separator" />}
-              {railItem(x)}
-            </Fragment>
-          ))}
-        </Flex>
-        {collapsed && hasPanel(section) && (
-          <Tooltip title={t.layout.expandMenu} placement="right">
+          )}
+        </Layout.Sider>
+      )}
+      {isMobile && !hideMobileTopbar && (
+        <header className="mobile-topbar">
+          <Button
+            type="text"
+            className="mobile-topbar-btn mobile-topbar-menu"
+            aria-label={t.layout.openMenu}
+            aria-expanded={mobileDrawerOpen}
+            onClick={openMobileDrawer}
+          >
+            <Badge dot={mobileMenuDot} offset={[-2, 3]}>
+              <MenuOutlined style={{ fontSize: 18 }} />
+            </Badge>
+          </Button>
+          <span className="mobile-topbar-title" title={mobileTitle}>
+            {mobileTitle}
+          </span>
+          <div className="mobile-topbar-actions">
+            {Boolean(accounts.data?.length) && (
+              <Button
+                type="text"
+                className="mobile-topbar-btn"
+                aria-label={t.layout.compose}
+                icon={<EditOutlined style={{ fontSize: 17 }} />}
+                onClick={startCompose}
+              />
+            )}
             <Button
               type="text"
-              aria-label={t.layout.expandMenu}
-              icon={<MenuUnfoldOutlined style={{ fontSize: 16 }} />}
-              onClick={() => toggleCollapsed(false)}
+              className={`mobile-topbar-btn${assistantOpen ? ' is-active' : ''}`}
+              aria-label={t.layout.assistantTitle}
+              aria-pressed={assistantOpen}
+              icon={<MessageOutlined style={{ fontSize: 17 }} />}
+              onClick={() => setAssistantOpen(!assistantOpen)}
+              onPointerEnter={preloadAssistant}
             />
-          </Tooltip>
-        )}
-        {/* AI 助手入口放在图标栏，不再浮在内容上挡住分页和按钮 */}
-        <Flex ref={railBottomRef} vertical align="center" gap={4} style={{ paddingTop: 4, flex: 'none' }}>
-          <button
-            type="button"
-            className={`rail-item${assistantOpen ? ' active' : ''}`}
-            title={t.layout.assistantTitle}
-            aria-pressed={assistantOpen}
-            onClick={() => setAssistantOpen(!assistantOpen)}
-            onPointerEnter={preloadAssistant}
-          >
-            <span className="rail-icon">
-              <MessageOutlined />
-            </span>
-            <span className="rail-label">{t.layout.railShort.assistant ?? t.layout.assistant}</span>
-          </button>
-          {railItem(SECTIONS.find((x) => x.key === 'settings')!)}
-        </Flex>
-        <Dropdown
-          trigger={['click']}
-          placement="topLeft"
-          menu={{
-            items: [
-              { type: 'group', label: t.layout.admin(username) },
-              { key: 'settings', icon: <UserOutlined />, label: t.layout.accountSettings },
-              { type: 'divider' },
-              { key: 'logout', icon: <LogoutOutlined />, label: t.layout.logout, danger: true },
-              { type: 'divider' },
-              // 版本号和更新日志入口，点了去「关于」页的更新日志
-              {
-                key: 'changelog',
-                icon: <InfoCircleOutlined />,
-                label: (
-                  <>
-                    <span className="menu-version">{t.layout.versionItem(APP_VERSION)}</span>
-                    {newDot}
-                  </>
-                ),
-              },
-            ],
-            onClick: ({ key }) => {
-              if (key === 'logout') void logout();
-              else if (key === 'changelog') navigate(CHANGELOG_PATH);
-              else setSettingsOpen(true);
-            },
+            <Dropdown trigger={['click']} placement="bottomRight" menu={accountDropdownMenu}>
+              <Button type="text" className="mobile-topbar-btn" aria-label={t.layout.accountMenu(username)}>
+                <Avatar size={28} style={{ background: colorFor(username) }}>
+                  {username.slice(0, 1).toUpperCase()}
+                </Avatar>
+              </Button>
+            </Dropdown>
+          </div>
+        </header>
+      )}
+      {isTablet && (
+        <Drawer
+          placement="left"
+          size={280}
+          open={tabletDrawerOpen && hasPanel(section)}
+          onClose={() => setTabletDrawerOpen(false)}
+          closable={false}
+          focusable={{ trap: false }}
+          rootClassName="tablet-nav-drawer"
+          styles={{
+            header: { display: 'none' },
+            body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' },
           }}
         >
-          <Button type="text" aria-label={t.layout.accountMenu(username)} style={{ width: 44, height: 44, padding: 0, margin: '8px 0 12px', flex: 'none' }}>
-            <Avatar size={30} style={{ background: colorFor(username) }}>
-              {username.slice(0, 1).toUpperCase()}
-            </Avatar>
-          </Button>
-        </Dropdown>
-      </Flex>
-      <Layout.Sider
-        width={siderWidth}
-        collapsedWidth={0}
-        collapsible
-        trigger={null}
-        collapsed={panelHidden}
-        onCollapse={(next, type) => (type === 'responsive' ? setCollapsed(next) : toggleCollapsed(next))}
-        breakpoint="lg"
-        theme="light"
-        className="app-sider"
-        style={{ transition: resizing ? 'none' : undefined }}
-      >
-        {/* 固定内容宽度，收起动画时菜单不被挤压换行；按分区重建，切换分区或面板出现时菜单淡入滑入 */}
-        <Flex key={section} vertical className="app-sider-inner" style={{ height: '100%', width: siderWidth }}>
-          <Flex align="center" style={{ height: 56, padding: '0 10px 0 18px', flex: 'none' }}>
+          <div className="tablet-nav-head">
             <span className="app-nav-title" style={{ flex: 1 }}>
               {t.layout.sections[current.key]}
             </span>
-            <Tooltip title={t.layout.collapseMenu}>
-              <Button
-                type="text"
-                size="small"
-                aria-label={t.layout.collapseMenu}
-                icon={<MenuFoldOutlined />}
-                onClick={() => toggleCollapsed(true)}
-                style={{ color: token.colorTextTertiary }}
-              />
-            </Tooltip>
-          </Flex>
+            <Button
+              type="text"
+              className="mobile-drawer-close"
+              aria-label={t.layout.closeMenu}
+              icon={<CloseOutlined />}
+              onClick={() => setTabletDrawerOpen(false)}
+            />
+          </div>
           {section === 'mail' && (
             <Button
               type="primary"
               icon={<EditOutlined />}
               disabled={!accounts.data?.length}
-              onClick={startCompose}
+              onClick={() => {
+                setTabletDrawerOpen(false);
+                startCompose();
+              }}
               className="compose-button"
               style={{ margin: '0 8px 8px', flex: 'none' }}
             >
@@ -958,66 +1288,102 @@ function Shell({ username }: { username: string }) {
           )}
           <ConfigProvider theme={{ components: { Menu: navMenuTokens(componentSize, radiusScale) } }}>
             <Menu
-              // 固定 id：菜单项的 data-menu-id 是「app-nav-<key>」，右键菜单靠它找到点的是哪一项
               id="app-nav"
               className="app-nav"
               onContextMenu={onNavContextMenu}
               mode="inline"
               items={hasPanel(section) ? items[section] : []}
               selectedKeys={[pendingKey ?? selectedKey]}
-              // 选中某个分类 / 标签时自动展开对应的分组
-              openKeys={[
-                ...openKeys,
-                ...(selectedKey.startsWith('cat:') && !openKeys.includes('cats') ? ['cats'] : []),
-                ...(selectedKey.startsWith('lbl:') && !openKeys.includes('lbls') ? ['lbls'] : []),
-              ]}
+              openKeys={effectiveOpenKeys}
               onOpenChange={onOpenChange}
-              onClick={onClick}
+              onClick={onDrawerMenuClick}
               style={{ borderInlineEnd: 0, flex: 1, minHeight: 0, overflow: 'auto' }}
             />
           </ConfigProvider>
-        </Flex>
-        {!panelHidden && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t.layout.resizeMenu}
-            aria-valuemin={SIDER_MIN}
-            aria-valuemax={SIDER_MAX}
-            aria-valuenow={siderWidth}
-            tabIndex={0}
-            title={t.layout.resizeHint}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              const startX = e.clientX;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              setResizing(true);
-              const el = e.currentTarget;
-              const move = (ev: PointerEvent) => setSiderWidth(clampWidth(siderWidth + ev.clientX - startX));
-              const up = (ev: PointerEvent) => {
-                el.removeEventListener('pointermove', move);
-                el.removeEventListener('pointerup', up);
-                el.removeEventListener('pointercancel', up);
-                setResizing(false);
-                resize(siderWidth + ev.clientX - startX);
-              };
-              el.addEventListener('pointermove', move);
-              el.addEventListener('pointerup', up);
-              el.addEventListener('pointercancel', up);
-            }}
-            onDoubleClick={() => resize(SIDER_DEFAULT)}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                e.preventDefault();
-                resize(siderWidth + (e.key === 'ArrowRight' ? 16 : -16));
-              }
-            }}
-            // 悬停交给 CSS :hover；不用 pointerenter/leave 记状态，否则鼠标停在拖动条上时面板被隐藏（切到没有子菜单的页面），
-            // 收不到 pointerleave，面板再出现时细线会一直亮着
-            className={`sider-resize${resizing ? ' active' : ''}`}
-          />
-        )}
-      </Layout.Sider>
+        </Drawer>
+      )}
+      {isMobile && (
+        <Drawer
+          placement="left"
+          size="min(340px, 90vw)"
+          open={mobileDrawerOpen}
+          onClose={() => setMobileDrawerOpen(false)}
+          closable={false}
+          rootClassName="mobile-nav-drawer"
+          styles={{
+            header: { display: 'none' },
+            body: { padding: 0, display: 'flex', flexDirection: 'row', height: '100%', overflow: 'hidden' },
+          }}
+        >
+          <nav className="mobile-drawer-rail" aria-label={t.layout.mainNav}>
+            <div className="mobile-drawer-logo">
+              <Link to="/" className="app-logo" aria-label={t.layout.backHome} onClick={() => setMobileDrawerOpen(false)}>
+                <MailFilled />
+              </Link>
+            </div>
+            <div className="mobile-drawer-rail-scroll">
+              {railSections.map((x) => (
+                <Fragment key={x.key}>
+                  {GROUP_START.includes(x.key) && <div className="rail-sep" role="separator" />}
+                  {mobileRailItem(x)}
+                </Fragment>
+              ))}
+            </div>
+            <div className="mobile-drawer-rail-foot">{mobileRailItem(settingsSection)}</div>
+          </nav>
+          <div className="mobile-drawer-pane">
+            <div className="mobile-drawer-head">
+              <span className="app-nav-title" style={{ flex: 1 }}>
+                {t.layout.sections[drawerSection]}
+              </span>
+              <Button
+                type="text"
+                className="mobile-drawer-close"
+                aria-label={t.layout.closeMenu}
+                icon={<CloseOutlined />}
+                onClick={() => setMobileDrawerOpen(false)}
+              />
+            </div>
+            {drawerSection === 'mail' && (
+              <Button
+                type="primary"
+                icon={<EditOutlined />}
+                disabled={!accounts.data?.length}
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  startCompose();
+                }}
+                className="compose-button"
+                style={{ margin: '0 8px 8px', flex: 'none' }}
+              >
+                {t.layout.compose}
+              </Button>
+            )}
+            <ConfigProvider
+              theme={{
+                components: {
+                  Menu: {
+                    ...navMenuTokens(componentSize, radiusScale),
+                    itemHeight: Math.max(40, NAV_ITEM_HEIGHT[componentSize]),
+                  },
+                },
+              }}
+            >
+              <Menu
+                id="app-nav"
+                className="app-nav"
+                mode="inline"
+                items={items[drawerSection]}
+                selectedKeys={[pendingKey ?? selectedKey]}
+                openKeys={effectiveOpenKeys}
+                onOpenChange={onOpenChange}
+                onClick={onDrawerMenuClick}
+                style={{ borderInlineEnd: 0, flex: 1, minHeight: 0, overflow: 'auto' }}
+              />
+            </ConfigProvider>
+          </div>
+        </Drawer>
+      )}
       <Layout.Content className="app-canvas" style={{ minWidth: 0, display: assistantFull ? 'none' : undefined }}>
         {/* 按分区重建：切换分区时新页面淡入、轻轻上移，避免整块内容瞬间替换显得闪 */}
         <div key={section} className="app-page">

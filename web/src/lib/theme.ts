@@ -27,12 +27,24 @@ let mode = readMode();
 
 const isDark = () => mode === 'dark' || (mode === 'system' && darkQuery.matches);
 
+export const THEME_COLORS = { light: '#F0F4FA', dark: '#1A1D24' } as const;
+
+function syncThemeColor(dark: boolean) {
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta && document.head) {
+    meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.appendChild(meta);
+  }
+  if (meta) meta.content = dark ? THEME_COLORS.dark : THEME_COLORS.light;
+}
+
 function apply() {
   const dark = isDark();
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-  // PWA 标题栏跟随明暗模式，颜色与 index.html 首屏保持一致。
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#1A1D24' : '#F0F4FA');
+  // PWA 标题栏跟随明暗模式，颜色与 index.html 首屏保持一致
+  syncThemeColor(dark);
   listeners.forEach((l) => l());
 }
 
