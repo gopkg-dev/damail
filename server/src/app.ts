@@ -82,6 +82,7 @@ export function createApp() {
   app.route('/api/admin', mcpOAuthAdminRoutes);
   app.route('/api/admin', auditAdminRoutes);
   app.route('/api/admin', updateRoutes);
+  app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
 
   app.onError((err, c) => {
     if (err instanceof ActionError) return c.json({ error: err.message }, err.status);
