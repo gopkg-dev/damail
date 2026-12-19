@@ -14,6 +14,8 @@ import { translateMessage } from '../services/translate.js';
 import {
   addAttachment,
   cancelDraft,
+  HOLD_MAX_SEC,
+  holdDraft,
   composeText,
   createDraft,
   deleteDraft,
@@ -417,6 +419,12 @@ export const v1Routes = new Hono<AppEnv>()
     c.json(await queueDraft(c.var.auth, Number(c.req.param('id')), sendOptions.parse(await body(c)))),
   )
   .post('/drafts/:id/cancel', requireScope('draft'), async (c) => c.json(await cancelDraft(c.var.auth, Number(c.req.param('id')))))
+  .post('/drafts/:id/hold', requireScope('draft'), async (c) => {
+    const { seconds } = z.object({ seconds: z.number().int().min(1).max(HOLD_MAX_SEC) }).parse(await body(c));
+    // 悬停期间每 10 秒续一次，网页上的续期不逐条记审计
+    if (c.var.auth.kind === 'session') skipRequestAudit();
+    return c.json(await holdDraft(c.var.auth, Number(c.req.param('id')), seconds));
+  })
   .post('/drafts/:id/reject', async (c) => {
     if (c.var.auth.kind !== 'session') throw new ActionError(L('只能在网页上审批', 'Can only be approved on the web'), 403);
     const { reason } = z.object({ reason: z.string().max(500).optional() }).parse(await body(c));

@@ -52,6 +52,7 @@ import { useNavigate } from 'react-router';
 import { FOLLOW_UP_DAYS } from './FollowUp';
 import { ContactPicker } from './ContactPicker';
 import { HtmlPreview, HtmlSourceEditor } from './HtmlSource';
+import { SendCountdown } from './SendCountdown';
 import { SignatureModal } from './SignatureModal';
 import { htmlToText, prettyHtml } from '../lib/htmlText';
 import { isImageFile } from '../lib/inlineImage';
@@ -1105,7 +1106,7 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
       watching.current.add(d.id);
       notification.info({
         key,
-        title: delay > 0 ? t.compose.sendIn(delay) : t.compose.sending,
+        title: delay > 0 ? <SendCountdown draftId={d.id} seconds={delay} /> : t.compose.sending,
         description: d.subject || t.compose.noSubject,
         duration: delay > 0 ? delay : 3,
         showProgress: delay > 0,
