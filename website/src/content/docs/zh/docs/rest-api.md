@@ -1,6 +1,6 @@
 ---
 title: REST API
-description: REST API、收信规则格式和 Webhook
+description: REST API、收信规则格式、Webhook 和 Web Push
 ---
 
 所有接口都接受 `Authorization: Bearer <API Key>`，也可以用网页登录态访问。权限要求和 [MCP](/zh/docs/mcp/#权限) 一致，括号里标注了需要的权限。
@@ -102,3 +102,29 @@ if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(req.headers['x-da
 ```
 
 事件列表见[通知渠道](/zh/docs/automation/notifications/#可订阅的事件)。
+
+## Web Push
+
+给 UnifiedPush 等客户端用的渠道类型 `webpush`，由客户端自己注册。下面的接口**只接受网页登录态**（会话 Cookie），不接受 API Key；写请求要带 `x-damail: 1` 请求头。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/admin/channels/webpush/vapid` | `{"publicKey":"…"}`：实例的 VAPID 公钥（base64url，65 字节未压缩 P-256）。第一次调用时生成密钥对 |
+| POST | `/api/admin/channels` | `{name, type: "webpush", config: {endpoint, p256dh, auth}, events, enabled}`，返回 `201` 和渠道 |
+| PATCH | `/api/admin/channels/:id` | `{name?, config?, events?, enabled?}`，返回渠道；渠道不存在时 `404` |
+| DELETE | `/api/admin/channels/:id` | `{"ok":true}`，`id` 不存在时同样返回 |
+| POST | `/api/admin/channels/test` | `{id}` 给已有渠道发一条测试推送，返回 `{ok, error?}` |
+
+判断实例是否支持：看 `GET /api/admin/channels` 返回的 `types` 里有没有 `webpush`。旧版本没有上面的 vapid 接口，而未知的 GET 路径会返回网页（HTML），不要用请求 vapid 接口来试探。
+
+`config` 是订阅信息，和浏览器 `PushSubscription` 的字段一致：
+
+- `endpoint`：推送服务给出的订阅地址（URL）
+- `p256dh`：订阅方的 P-256 公钥，未压缩（解码后 65 字节，首字节 `0x04`），base64url
+- `auth`：订阅方的认证密钥，解码后 16 字节，base64url
+
+base64url 带不带 `=` 填充都可以，保存时统一去掉。返回的渠道里 `endpoint` 和 `auth` 是遮盖后的值。
+
+推送请求是 `POST` 到 `endpoint`：正文是 [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291) `aes128gcm` 加密后的 [Webhook](#webhook) JSON，请求头带 `Authorization: vapid t=<JWT>, k=<VAPID 公钥>`（[RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)）、`Content-Encoding: aes128gcm` 和 `TTL: 86400`。`Urgency` 对 `message.*`、`rule.matched` 和 `test` 是 `high`，其余是 `normal`。VAPID 的 `sub` 在 `PUBLIC_URL` 是 https 时取它，否则是占位的 `mailto:` 地址。
+
+推送服务返回 `404` 或 `410` 时订阅已失效，渠道会被删除；`429`、`5xx` 和连接失败会重试，其他状态码直接失败。

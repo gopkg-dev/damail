@@ -5,6 +5,7 @@ import {
   DingdingOutlined,
   EditOutlined,
   HistoryOutlined,
+  MobileOutlined,
   PlusOutlined,
   SendOutlined,
   WechatWorkOutlined,
@@ -27,6 +28,8 @@ type TypeMeta = {
   brand: string;
   icon: ReactNode;
   fields: Field[];
+  /** 订阅信息来自设备，不能在网页上新建，只能管理已有的 */
+  deviceOnly?: boolean;
 };
 
 /** 渠道的图标和字段；名称、说明、步骤和字段文字按当前界面语言从 t.channels.types 取 */
@@ -66,6 +69,7 @@ const TYPES: Record<Channel['type'], TypeMeta> = {
       { name: 'secret', secret: true },
     ],
   },
+  webpush: { brand: '#52c41a', icon: <MobileOutlined />, fields: [], deviceOnly: true },
 };
 
 const typeText = (type: Channel['type']) => t.channels.types[type];
@@ -308,7 +312,7 @@ export function ChannelsPage() {
             <>
               <SectionTitle>{t.channels.type}</SectionTitle>
               <div className="channel-types" role="radiogroup" aria-label={t.channels.type}>
-                {(Object.keys(TYPES) as Channel['type'][]).map((k) => (
+                {(Object.keys(TYPES) as Channel['type'][]).filter((k) => !TYPES[k].deviceOnly).map((k) => (
                   <button
                     key={k}
                     type="button"

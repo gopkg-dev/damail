@@ -1,6 +1,6 @@
 ---
 title: 通知渠道
-description: Bark、企业微信、钉钉、飞书、Telegram 和自定义 Webhook 推送
+description: Bark、企业微信、钉钉、飞书、Telegram、Web Push（UnifiedPush）和自定义 Webhook 推送
 ---
 
 通知渠道把重要的事推送到你的手机或群聊：验证码、重要邮件、待审批的草稿、邮箱连接异常、日报周报等。
@@ -55,6 +55,18 @@ description: Bark、企业微信、钉钉、飞书、Telegram 和自定义 Webho
 - 填了密钥时带 `x-damail-signature: sha256=<HMAC-SHA256(密钥, 原始请求体)>`
 
 格式和签名校验示例见 [REST API · Webhook](/zh/docs/rest-api/#webhook)。
+
+### Web Push（UnifiedPush）
+
+让安卓等客户端不依赖 FCM 也能收到实时通知。DaMail 按 Web Push 协议（RFC 8030、8291、8292）加密消息，推送到客户端注册的地址，例如通过 [ntfy](https://ntfy.sh/) 等 [UnifiedPush](https://unifiedpush.org/) 分发器。
+
+- 渠道由客户端注册时**自动创建**，网页上不能手动新建；已有的渠道可以改名称、订阅事件和启用状态，也可以删除或发送测试
+- 分发器（接收推送的应用）按需选择：[ntfy](https://ntfy.sh/) 在任何手机上都能用，但会自己保持一个后台连接；[gCompat-UP](https://codeberg.org/UnifiedPush/fcm-distributor)（`org.unifiedpush.distributor.fcm`）在有 Google Play 服务的手机上经 FCM 投递，不需要额外的后台连接
+- 客户端先用登录态调用 `GET /api/admin/channels/webpush/vapid` 取实例的 VAPID 公钥，再创建 `webpush` 渠道，见 [REST API · Web Push](/zh/docs/rest-api/#web-push)
+- VAPID 密钥对在第一次用到时生成，私钥加密保存在数据库里，不会自动更换（更换会让所有已有订阅失效）
+- 消息内容和 Webhook 相同；超过 3800 字节时先去掉 `data`，再缩短 `body`
+- 推送服务返回 404 / 410（应用已卸载或取消订阅）时，渠道会被自动删除
+- 同样受下面「内网地址」的限制：推送服务（如自建 ntfy）在内网时需要设置 `ALLOW_PRIVATE_WEBHOOKS=true`
 
 :::note[内网地址]
 默认禁止推送到内网地址（`10.x`、`192.168.x`、`localhost` 等），防止被用来探测内网。确实要推送到内网服务时，设置环境变量 `ALLOW_PRIVATE_WEBHOOKS=true`。

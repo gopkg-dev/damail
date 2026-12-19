@@ -1,6 +1,6 @@
 ---
 title: REST API
-description: REST endpoints, the inbox rule format and webhooks
+description: REST endpoints, the inbox rule format, webhooks and Web Push
 ---
 
 Every endpoint accepts `Authorization: Bearer <API key>`, or a web session. Permissions match [MCP](/docs/mcp/#permissions); the required one is noted in parentheses.
@@ -102,3 +102,29 @@ if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(req.headers['x-da
 ```
 
 See [Notification channels](/docs/automation/notifications/#events) for the events.
+
+## Web Push
+
+The `webpush` channel type is for clients such as UnifiedPush apps, which register it themselves. These endpoints **accept a web session only** (the session cookie), not API keys, and write requests need the `x-damail: 1` header.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/admin/channels/webpush/vapid` | `{"publicKey":"…"}`: the instance's VAPID public key (base64url, 65-byte uncompressed P-256). The key pair is created on the first call |
+| POST | `/api/admin/channels` | `{name, type: "webpush", config: {endpoint, p256dh, auth}, events, enabled}`; returns `201` and the channel |
+| PATCH | `/api/admin/channels/:id` | `{name?, config?, events?, enabled?}`; returns the channel, or `404` if it is gone |
+| DELETE | `/api/admin/channels/:id` | `{"ok":true}`, also when the `id` does not exist |
+| POST | `/api/admin/channels/test` | `{id}` sends a test push to an existing channel; returns `{ok, error?}` |
+
+To find out whether an instance supports it, check that `types` in `GET /api/admin/channels` contains `webpush`. Older versions do not have the vapid route, and unknown GET paths return the web app (HTML), so do not probe the vapid route.
+
+`config` is the subscription, with the same fields as a browser `PushSubscription`:
+
+- `endpoint`: the subscription URL given by the push service
+- `p256dh`: the subscriber's P-256 public key, uncompressed (65 bytes decoded, first byte `0x04`), base64url
+- `auth`: the subscriber's auth secret, 16 bytes decoded, base64url
+
+base64url is accepted with or without `=` padding and stored without it. In the returned channel, `endpoint` and `auth` are masked.
+
+A push is a `POST` to `endpoint`. The body is the [webhook](#webhook) JSON encrypted with [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291) `aes128gcm`, and the headers include `Authorization: vapid t=<JWT>, k=<VAPID public key>` ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)), `Content-Encoding: aes128gcm` and `TTL: 86400`. `Urgency` is `high` for `message.*`, `rule.matched` and `test`, and `normal` otherwise. The VAPID `sub` is `PUBLIC_URL` when it is https, and a placeholder `mailto:` address otherwise.
+
+A `404` or `410` from the push service means the subscription is gone and the channel is deleted. `429`, `5xx` and connection failures are retried; any other status fails without retry.

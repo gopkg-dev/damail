@@ -8,6 +8,7 @@ import { L } from '../i18n/index.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { OutboundError, safeRequest, type SafeResponse } from '../lib/safe-fetch.js';
 import { enqueue, registerJob, RetryableError } from './jobs.js';
+import { webPushRequest } from './webpush.js';
 
 const EVENT_LABELS = () => ({
   'message.received': L('收到新邮件（所有收件箱新邮件）', 'New mail (all inbox messages)'),
@@ -30,6 +31,22 @@ export const EVENT_NAMES = Object.keys(EVENT_LABELS()) as EventName[];
 export type EventName = keyof ReturnType<typeof EVENT_LABELS>;
 
 const url = z.url({ error: () => L('地址格式不正确', 'Invalid URL') });
+
+/** base64url（可带 = 填充）编码的二进制值，保存时统一成不带填充的写法 */
+const base64urlBytes = (valid: (bytes: Buffer) => boolean, error: () => string) =>
+  z
+    .string()
+    .trim()
+    .refine(
+      (v) => {
+        const bare = v.replace(/={1,2}$/, '');
+        const bytes = Buffer.from(bare, 'base64url');
+        // 重新编码后必须一致，拒绝多余字符和非规范写法
+        return /^[A-Za-z0-9_-]+$/.test(bare) && bytes.toString('base64url') === bare && valid(bytes);
+      },
+      { error },
+    )
+    .transform((v) => v.replace(/={1,2}$/, ''));
 
 export const channelConfigs = {
   bark: z.object({
@@ -65,6 +82,18 @@ export const channelConfigs = {
     apiBase: url.default('https://api.telegram.org'),
   }),
   webhook: z.object({ url, secret: z.string().trim().optional() }),
+  // 订阅信息来自设备（如通过 UnifiedPush 注册的安卓应用）：p256dh 是订阅方的 P-256 公钥，auth 是订阅方的认证密钥
+  webpush: z.object({
+    endpoint: url,
+    p256dh: base64urlBytes(
+      (b) => b.length === 65 && b[0] === 0x04,
+      () => L('p256dh 应为 base64url 编码的未压缩 P-256 公钥（65 字节）', 'p256dh must be a base64url uncompressed P-256 public key (65 bytes)'),
+    ),
+    auth: base64urlBytes(
+      (b) => b.length === 16,
+      () => L('auth 应为 base64url 编码的 16 字节认证密钥', 'auth must be a base64url 16-byte auth secret'),
+    ),
+  }),
 };
 
 export type ChannelType = keyof typeof channelConfigs;
@@ -100,8 +129,19 @@ export function readChannelConfig(ch: Channel): Record<string, string> {
 export function maskedConfig(ch: Channel) {
   const cfg = readChannelConfig(ch);
   const mask = (v: string) => (v.length > 12 ? `${v.slice(0, 4)}…${v.slice(-4)}` : '••••');
-  const secretKeys = new Set(['key', 'secret', 'botToken', 'webhook', 'url']);
+  // webpush 的 endpoint 本身就是推送凭据，知道地址的人都能向设备推送
+  const secretKeys = new Set(['key', 'secret', 'botToken', 'webhook', 'url', 'endpoint', 'auth']);
   return Object.fromEntries(Object.entries(cfg).map(([k, v]) => [k, secretKeys.has(k) && v ? mask(String(v)) : v]));
+}
+
+/** 对方返回了非 2xx 状态码（429 和 5xx 是 RetryableError，不在此列） */
+class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
 }
 
 async function post(target: string, body: unknown, headers: Record<string, string> = {}) {
@@ -111,7 +151,7 @@ async function post(target: string, body: unknown, headers: Record<string, strin
       url: target,
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
-      body: typeof body === 'string' ? body : JSON.stringify(body),
+      body: typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body),
       allowPrivate: config.allowPrivateWebhooks,
     });
   } catch (err) {
@@ -131,7 +171,7 @@ async function post(target: string, body: unknown, headers: Record<string, strin
   if (res.status >= 300 && res.status < 400)
     throw new Error(L(`HTTP ${res.status}：地址发生了跳转，请填写最终地址`, `HTTP ${res.status}: the URL redirects; enter the final URL`));
   if (res.status === 429 || res.status >= 500) throw new RetryableError(`HTTP ${res.status}：${text.slice(0, 200)}`);
-  if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}：${text.slice(0, 200)}`);
+  if (res.status < 200 || res.status >= 300) throw new HttpError(`HTTP ${res.status}：${text.slice(0, 200)}`, res.status);
   try {
     return JSON.parse(text) as Record<string, unknown>;
   } catch {
@@ -211,6 +251,22 @@ export async function sendToChannel(ch: Channel, n: Notice) {
       // 接收方用同一个 secret 对原始请求体做 HMAC-SHA256 校验来源
       if (cfg.secret) headers['x-damail-signature'] = `sha256=${createHmac('sha256', cfg.secret).update(payload).digest('hex')}`;
       await post(cfg.url!, payload, headers);
+      return;
+    }
+    case 'webpush': {
+      const req = await webPushRequest({ endpoint: cfg.endpoint!, p256dh: cfg.p256dh!, auth: cfg.auth! }, n);
+      try {
+        await post(cfg.endpoint!, req.body, req.headers);
+      } catch (err) {
+        // 404 / 410：设备已经取消订阅或卸载了应用，这个渠道不会再有用。其他 4xx（含 413）不重试，直接失败
+        if (err instanceof HttpError && (err.status === 404 || err.status === 410)) {
+          await db.delete(channels).where(eq(channels.id, ch.id));
+          throw new Error(
+            L(`推送服务返回 ${err.status}：订阅已失效，渠道已删除`, `The push service returned ${err.status}: the subscription is gone, channel deleted`),
+          );
+        }
+        throw err;
+      }
       return;
     }
     default:
