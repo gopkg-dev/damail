@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, lt, lte, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { aiRequests } from '../db/schema.js';
 import { acquireAiSlot, noteAiSuccess, noteRateLimited, RateLimitError } from './ai-limit.js';
@@ -187,7 +187,7 @@ export async function getAiStats(days: AiStatsRange) {
   const hourly = days === 1;
   const start = hourly ? new Date(until.getTime() - 24 * 3600_000) : addDays(startOfDay(until), -(days - 1));
   const prevStart = new Date(start.getTime() - (until.getTime() - start.getTime()));
-  const range = and(gte(aiRequests.createdAt, start), lt(aiRequests.createdAt, until));
+  const range = and(gte(aiRequests.createdAt, start), lte(aiRequests.createdAt, until));
   const bucket = hourly
     ? sql`to_char(date_trunc('hour', created_at AT TIME ZONE ${TZ}), 'YYYY-MM-DD"T"HH24')`
     : sql`to_char(created_at AT TIME ZONE ${TZ}, 'YYYY-MM-DD')`;

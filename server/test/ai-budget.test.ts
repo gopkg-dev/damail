@@ -127,6 +127,19 @@ test('日月分别重置，跨日仍受月限额约束，跨年恢复', async (t
   assert.equal(budget.budgetWindow('monthly', new Date(2026, 11, 31)).end.getTime(), new Date(2027, 0, 1).getTime());
 });
 
+test('用量统计包含查询当毫秒刚记入的请求，不包含未来的请求', async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  await charge(1);
+  t.mock.timers.setTime(now + 1);
+  await charge(2);
+  t.mock.timers.setTime(now);
+  const stats = await usage.getAiStats(1);
+  assert.equal(stats.totals.requests, 1);
+  assert.equal(stats.totals.cost, 1);
+  assert.equal(stats.byChannel[0]?.requests, 1);
+});
+
 test('无单价、缺少用量分开记账，补算触发预算，重复补算不重复累计', async () => {
   await budget.saveAiBudget(daily);
   await usage.recordAiRequest({ ...channel, price: null }, 'test', { started: Date.now(), usage: { inputTokens: 2e6, outputTokens: 4e6 } });
