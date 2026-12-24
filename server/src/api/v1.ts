@@ -49,7 +49,7 @@ import {
 import { L, pickLocale } from '../i18n/index.js';
 import { addIgnored, isIgnoredSender, listContacts, listIgnored, removeIgnored } from '../services/contacts.js';
 import { AiBudgetExceeded, checkAiBudget } from '../services/ai-budget.js';
-import { getAiConfig } from '../services/ai.js';
+import { checkAnalysisModels, getAiConfig } from '../services/ai.js';
 import { enqueue } from '../services/jobs.js';
 
 const batchAction = z.object({
@@ -227,6 +227,7 @@ export const v1Routes = new Hono<AppEnv>()
     }
     const budgetConfirmed = c.req.header('X-DaMail-AI-Budget') === 'confirm';
     await checkAiBudget(budgetConfirmed);
+    await checkAnalysisModels([msg.accountId]);
     await enqueue('process_message', { messageId: msg.id, analyzeOnly: true, reanalyze: true, budgetConfirmed });
     return c.json({ queued: true }, 202);
   })

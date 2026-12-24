@@ -1,10 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import OpenAI from 'openai';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { accounts, settings, type Extracted, type Message } from '../db/schema.js';
+import type { AnalysisModel, Effort } from '../lib/analysis-model.js';
 import type { AiPhishing } from '../lib/phishing.js';
 import { decryptSecret, encryptSecret, stableUuid } from '../lib/crypto.js';
 import { truncateCodePoints } from '../lib/strip-nul.js';
@@ -20,8 +21,7 @@ export { CATEGORIES } from './catalog.js';
 /** 分类的名字（按当前语言，来自 categories 表）；没有分析过的显示「未分析」 */
 export const categoryLabel = (c: string | null | undefined) => (c ? categoryName(c) : t().ai.unanalyzed);
 
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-export type Effort = (typeof EFFORTS)[number];
+export { EFFORTS, type Effort } from '../lib/analysis-model.js';
 
 export const AI_PROVIDERS = ['anthropic', 'openai', 'openai-responses'] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
@@ -72,6 +72,8 @@ export type AiSettings = {
 export type AiConfig = {
   // 仅对用户明确确认的本次操作有效，不写入模型设置。
   budgetConfirmed?: boolean;
+  // 为邮箱指定了分析模型时，不请求服务商的备用模型。
+  usedMailboxModel?: boolean;
   enabled: boolean;
   channelId: string | null;
   channelName: string | null;
@@ -300,6 +302,35 @@ export function channelPrice(ch: Pick<AiChannel, 'prices' | 'priceRate'>, model:
 export async function getAiConfig(): Promise<AiConfig> {
   const s = await getAiSettings();
   return resolve(s, s.channelId, s.model, s.effort);
+}
+
+// 独立模型必须仍在所选渠道的列表里。默认模型保留原有的手填名称支持。
+export function analysisModelError(s: AiSettings, override: AnalysisModel | null) {
+  const { channelId, model } = override ?? s;
+  const ch = s.channels.find((c) => c.id === channelId);
+  if (!ch) return t().ai.errors.channelMissing;
+  if (!model || (override && !ch.models.includes(model))) return t().ai.errors.modelNotFound(model);
+  if (ch.provider === 'anthropic' && !ch.apiKey) return t().ai.errors.noApiKey;
+  if (ch.provider !== 'anthropic' && !ch.baseUrl) return t().ai.errors.baseUrlRequired;
+  return null;
+}
+
+export function resolveAnalysis(s: AiSettings, override: AnalysisModel | null): AiConfig {
+  const error = analysisModelError(s, override);
+  if (error) throw new ActionError(error);
+  const { channelId, model, effort } = override ?? s;
+  return { ...resolve(s, channelId, model, effort), usedMailboxModel: !!override };
+}
+
+/** 手动操作排队前提示失效的配置。任务执行时仍按当时的邮箱设置重新解析。 */
+export async function checkAnalysisModels(accountIds: number[]) {
+  if (!accountIds.length) return;
+  const s = await getAiSettings();
+  const rows = await db.select({ name: accounts.name, override: accounts.analysisModel }).from(accounts).where(inArray(accounts.id, accountIds));
+  for (const row of rows) {
+    const error = analysisModelError(s, row.override);
+    if (error) throw new ActionError(L(`${row.name}：${error}`, `${row.name}: ${error}`));
+  }
 }
 
 // 旧配置可能引用已经删除的渠道，或给独立渠道留了空模型。回退时渠道和模型必须一起切换。
@@ -598,7 +629,7 @@ async function classifyWithAnthropic(c: AiConfig, content: string, purpose: AiPu
       res = await client.beta.messages.parse({
         model: c.model,
         max_tokens: 4096,
-        ...fallbackParams(c),
+        ...(!c.usedMailboxModel && fallbackParams(c)),
         system: [
           { type: 'text', text: classifySystem(), cache_control: { type: 'ephemeral' } },
           ...(labels.length ? [{ type: 'text' as const, text: labelsSystem(labels), cache_control: { type: 'ephemeral' as const } }] : []),
@@ -731,14 +762,13 @@ async function classifyWithOpenAI(c: AiConfig, content: string, purpose: AiPurpo
  */
 export async function classifyMessage(
   m: Message,
-  config?: AiConfig,
+  c: AiConfig,
+  mailbox: string,
   labels: PromptLabel[] = [],
   opts: { securityFacts?: string | null } = {},
 ): Promise<{ insight: Insight; labelIds: number[] }> {
-  const c = config ?? (await getAiConfig());
-  const account = await db.query.accounts.findFirst({ where: eq(accounts.id, m.accountId) });
   const facts = opts.securityFacts ?? null;
-  const content = describeEmail(m, account?.email ?? '', facts);
+  const content = describeEmail(m, mailbox, facts);
   const out =
     c.provider === 'anthropic'
       ? await classifyWithAnthropic(c, content, 'classify', labels, !!facts)

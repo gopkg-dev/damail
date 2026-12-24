@@ -32,7 +32,7 @@ When several of your mailboxes receive the same email, DaMail treats it as one:
 
 - In the **Threads** layout, with no single mailbox or folder selected, the copies share one row that shows which mailboxes have it. Marking that row read, starring, labeling, archiving or deleting it applies to the copy in every mailbox
 - Single mailboxes and folders still show their own copy
-- AI analyzes it once, each notification channel pushes it once, and reports count it once
+- Mailboxes using the default model can share analysis. A [custom mailbox model](/docs/ai/analysis/) analyzes its copy independently. Each notification channel still pushes once and reports count the message once
 
 Emails count as the same only if the Message-ID, sender and subject all match.
 

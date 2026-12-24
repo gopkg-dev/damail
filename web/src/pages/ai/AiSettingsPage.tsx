@@ -640,7 +640,11 @@ export function AiSettingsPage() {
     try {
       await api('/api/admin/ai', { method: 'PUT', body: payload(values) });
       message.success(t.common.saved);
-      await Promise.all([qc.invalidateQueries({ queryKey: ['ai-settings'] }), qc.invalidateQueries({ queryKey: ['assistant-models'] })]);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['ai-settings'] }),
+        qc.invalidateQueries({ queryKey: ['assistant-models'] }),
+        qc.invalidateQueries({ queryKey: ['ai-analysis'] }),
+      ]);
     } catch (e) {
       message.error((e as Error).message);
     } finally {

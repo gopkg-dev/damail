@@ -1,22 +1,23 @@
-import { and, desc, eq, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, lt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { actorOf, requireAuth, requireScope, requireSession, type AppEnv } from '../auth/index.js';
 import { db } from '../db/index.js';
-import { aiRequests, channels, jobs, rules, type Channel } from '../db/schema.js';
+import { accounts, aiRequests, channels, jobs, rules, type Channel } from '../db/schema.js';
 import { L, t } from '../i18n/index.js';
+import { analysisModelInput } from '../lib/analysis-model.js';
 import { audit } from '../lib/audit.js';
 import { ActionError } from '../services/actions.js';
 import {
   AI_HEADER_NAME_RE,
   AI_PROVIDERS,
+  analysisModelError,
   CATEGORIES,
   categoryLabel,
   channelPrice,
   EFFORTS,
   fetchUpstreamModels,
   FORBIDDEN_AI_HEADERS,
-  getAiConfig,
   getAiSettings,
   mergeChannelHeaders,
   publicAiSettings,
@@ -300,8 +301,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     const { limit, accountIds } = z
       .object({ limit: z.number().int().min(1).max(1000).default(100), accountIds: z.array(z.number().int()).optional() })
       .parse(await c.req.json().catch(() => ({})));
-    const cfg = await getAiConfig();
-    if (!cfg.enabled || !cfg.apiKey) throw new ActionError(L('请先启用 AI 并保存 API Key', 'Enable AI and save an API key first'), 400);
+    if (!(await getAiSettings()).enabled) throw new ActionError(t().ai.errors.disabled);
     const confirmed = c.req.header('X-DaMail-AI-Budget') === 'confirm';
     await checkAiBudget(confirmed);
     return c.json(await backfillInsights(limit, accountIds, confirmed));
@@ -309,13 +309,26 @@ export const automationAdminRoutes = new Hono<AppEnv>()
   .get('/ai/analysis', async (c) => {
     const s = await getAiSettings();
     const def = s.channels.find((ch) => ch.id === s.channelId);
+    const rows = await db.select({ accountId: accounts.id, override: accounts.analysisModel }).from(accounts).where(isNotNull(accounts.analysisModel));
     return c.json({
       enabled: s.analysisEnabled,
       accountIds: s.accountIds,
-      // 分析用的是默认模型，页面上显示并提示去哪里改
-      ai: { enabled: s.enabled, hasApiKey: Boolean(def?.apiKey), model: s.model, channelName: def?.name ?? null },
+      overrides: rows.map(({ accountId, override }) => ({ accountId, ...override, error: analysisModelError(s, override) })),
+      ai: { enabled: s.enabled, hasApiKey: Boolean(def?.apiKey), model: s.model, channelName: def?.name ?? null, error: analysisModelError(s, null) },
       ...(await analysisStatus()),
     });
+  })
+  .put('/ai/analysis/:accountId', async (c) => {
+    const accountId = z.coerce.number().int().positive().parse(c.req.param('accountId'));
+    const { override } = z.object({ override: analysisModelInput.nullable() }).parse(await c.req.json());
+    if (override) {
+      const error = analysisModelError(await getAiSettings(), override);
+      if (error) throw new ActionError(error);
+    }
+    const [row] = await db.update(accounts).set({ analysisModel: override }).where(eq(accounts.id, accountId)).returning({ id: accounts.id });
+    if (!row) throw new ActionError(L('邮箱不存在', 'Mailbox not found'), 404);
+    audit(actorOf(c.var.auth), 'settings.ai_analysis', { accountId, detail: { override } });
+    return c.json({ accountId, override });
   })
   .put('/ai/analysis', async (c) => {
     const body = analysisInput.parse(await c.req.json());
