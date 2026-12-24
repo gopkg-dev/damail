@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import type { I18n } from '../i18n/context.js';
+import type { AnalysisModel } from '../lib/analysis-model.js';
 import type { AiPhishing, AuthResult, RuleSignal, SecurityLink, SecurityVerdict } from '../lib/phishing.js';
 
 export type Address = { name?: string; address?: string };
@@ -156,6 +157,8 @@ export const accounts = pgTable('accounts', {
   pollIntervalSec: integer(),
   // 新发现的文件夹也自动开启同步（汇总文件夹除外），用户单独关掉的不会重新打开
   autoSyncFolders: boolean().notNull().default(false),
+  // 只用于邮件分析，null 表示跟随默认模型
+  analysisModel: jsonb().$type<AnalysisModel>(),
   // 写信时附在正文后面的签名（HTML），为空表示不用签名
   signatureHtml: text(),
   // IMAP、SMTP 和 OAuth 刷新令牌都走这个代理，为空表示直连
@@ -407,6 +410,8 @@ export const messageInsights = pgTable(
     extracted: jsonb().$type<Extracted>().notNull(),
     // 安全检测选了 AI 或规则 + AI 时，AI 在同一次分析里给出的钓鱼判断；只用规则时为 null
     phishing: jsonb().$type<AiPhishing>(),
+    // 恢复默认设置后，过去用独立模型生成的结果仍不能分享给其他邮箱
+    usedMailboxModel: boolean().notNull().default(false),
     model: text().notNull(),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },

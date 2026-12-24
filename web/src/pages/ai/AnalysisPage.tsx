@@ -4,6 +4,7 @@ import { Alert, App, Button, Card, Flex, Form, InputNumber, Progress, Space, Spi
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api, type IgnoredSender } from '../../api';
+import { MailboxModels, type MailboxModel } from './MailboxModels';
 import { AnalysisBudgetWarning } from './AiBudgetPanel';
 import { AccountScope, accountScopeRule } from '../../components/AccountScope';
 import { SettingRow } from '../../components/SettingsPage';
@@ -12,7 +13,8 @@ import { intlLocale, t } from '../../i18n';
 type Analysis = {
   enabled: boolean;
   accountIds: number[] | null;
-  ai: { enabled: boolean; hasApiKey: boolean; model: string; channelName: string | null };
+  overrides: MailboxModel[];
+  ai: { enabled: boolean; error: string | null; model: string; channelName: string | null };
   accounts: Array<{ accountId: number; inbox: number; analyzed: number }>;
   last24h: number;
   queued: number;
@@ -72,7 +74,6 @@ export function AnalysisPage() {
       </div>
     );
   const d = data.data;
-  const aiReady = d.ai.enabled && d.ai.hasApiKey;
 
   const coverage = new Map(d.accounts.map((a) => [a.accountId, a]));
   const inScope = d.accounts.filter((a) => !accountIds || accountIds.includes(a.accountId));
@@ -126,12 +127,12 @@ export function AnalysisPage() {
             </Button>
           </Flex>
 
-          {aiReady && <AnalysisBudgetWarning />}
-          {!aiReady && (
+          {d.ai.enabled && <AnalysisBudgetWarning />}
+          {(!d.ai.enabled || d.ai.error) && (
             <Alert
               type="warning"
               showIcon
-              title={d.ai.enabled ? t.analysis.noKey : t.analysis.aiDisabled}
+              title={d.ai.enabled ? d.ai.error : t.analysis.aiDisabled}
               description={t.analysis.needModel}
               action={
                 <Link to="/ai/models">
@@ -226,6 +227,8 @@ export function AnalysisPage() {
             </div>
           </Card>
 
+          <MailboxModels overrides={d.overrides} />
+
           <Card size="small" title={t.analysis.backfill}>
             <Flex align="center" justify="space-between" gap={16} wrap>
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
@@ -242,7 +245,7 @@ export function AnalysisPage() {
                   onChange={(v) => setBackfill(v ?? 100)}
                   style={{ width: 150 }}
                 />
-                <Button icon={<HistoryOutlined />} loading={queuing} onClick={runBackfill} disabled={!aiReady || pending === 0}>
+                <Button icon={<HistoryOutlined />} loading={queuing} onClick={runBackfill} disabled={!d.ai.enabled || pending === 0}>
                   {t.analysis.start}
                 </Button>
               </Space>

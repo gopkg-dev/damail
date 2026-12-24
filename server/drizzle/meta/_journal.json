@@ -232,6 +232,13 @@
       "when": 1798063203546,
       "tag": "0032_auto_sync_folders",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798091896139,
+      "tag": "0033_mailbox_analysis",
+      "breakpoints": true
     }
   ]
 }

@@ -11,7 +11,7 @@ import { db } from '../db/index.js';
 import { jobs, labels, labelSuggestions, messageLabels, messages, rules, type Label } from '../db/schema.js';
 import { currentLocale, intlLocale, isLocale, L, LOCALES, pickLocale, withLocale, type I18n, type Locale } from '../i18n/index.js';
 import { ActionError } from './actions.js';
-import { categoryLabel, generateJson, getAiConfig, type PromptLabel } from './ai.js';
+import { categoryLabel, checkAnalysisModels, generateJson, getAiConfig, type PromptLabel } from './ai.js';
 import { CATEGORIES, prompt } from './catalog.js';
 import { isIgnoredSql } from './contacts.js';
 import { enqueue, registerJob } from './jobs.js';
@@ -269,8 +269,8 @@ export async function setBatchLabels(scope: Scope, change: ({ threadIds: string[
  * AI 分析后更新这封邮件上 AI 打的标签：去掉这次没选的，加上新选的。
  * 手动加的、手动去掉的、采用推荐时打的都不动
  */
-export async function applyAiLabels(messageId: number, labelIds: number[]) {
-  await db
+export async function applyAiLabels(tx: Pick<typeof db, 'delete' | 'insert'>, messageId: number, labelIds: number[]) {
+  await tx
     .delete(messageLabels)
     .where(
       and(
@@ -281,7 +281,7 @@ export async function applyAiLabels(messageId: number, labelIds: number[]) {
       ),
     );
   if (labelIds.length)
-    await db
+    await tx
       .insert(messageLabels)
       .values(labelIds.map((labelId) => ({ messageId, labelId, source: 'ai' })))
       .onConflictDoNothing();
@@ -291,14 +291,15 @@ export async function applyAiLabels(messageId: number, labelIds: number[]) {
 export async function backfillLabel(id: number, days: number, budgetConfirmed = false) {
   const label = await db.query.labels.findFirst({ where: eq(labels.id, id) });
   if (!label) throw notFound();
-  const rows = await db.execute<{ id: number }>(sql`
-    SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
+  const rows = await db.execute<{ id: number; account_id: number }>(sql`
+    SELECT m.id, m.account_id FROM messages m JOIN folders f ON f.id = m.folder_id
     WHERE (f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX')
       AND m.date > now() - make_interval(days => ${Math.min(Math.max(days, 1), 365)})
       AND NOT ${isIgnoredSql(sql`m.from_address`)}
       AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = ${id})
     ORDER BY m.date DESC LIMIT 1000
   `);
+  await checkAnalysisModels([...new Set(rows.rows.map((r) => r.account_id))]);
   for (const r of rows.rows) await enqueue('process_message', { messageId: Number(r.id), analyzeOnly: true, reanalyze: true, budgetConfirmed });
   return { queued: rows.rows.length };
 }

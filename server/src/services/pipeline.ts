@@ -19,7 +19,7 @@ import { errorMessage } from '../lib/db-errors.js';
 import { audit } from '../lib/audit.js';
 import { bus } from '../lib/events.js';
 import { moveMessages, setFlags } from './actions.js';
-import { classifyMessage, getAiConfig, categoryLabel } from './ai.js';
+import { categoryLabel, checkAnalysisModels, classifyMessage, getAiSettings, resolveAnalysis } from './ai.js';
 import { AiBudgetExceeded } from './ai-budget.js';
 import { isIgnoredSender, isIgnoredSql } from './contacts.js';
 import { createDraft, ownAddresses, submitDraft, updateDraft } from './drafts.js';
@@ -74,8 +74,8 @@ function messageNotice(m: Message, insight: MessageInsight | null, event: EventN
 
 export async function saveInsight(
   messageId: number,
-  insight: Omit<MessageInsight, 'messageId' | 'createdAt' | 'replyDismissedAt'>,
-  opts?: { initialReplyDismissedAt?: Date | null },
+  insight: Omit<MessageInsight, 'messageId' | 'createdAt' | 'replyDismissedAt' | 'usedMailboxModel'>,
+  opts?: { initialReplyDismissedAt?: Date | null; usedMailboxModel?: boolean; labelIds?: number[] },
 ) {
   // 只更新 AI 分析产生的字段；replyDismissedAt 是用户显式操作，重新分析（onConflictDoUpdate）绝不覆盖。
   // 只有从同邮件副本首次复用分析结果时，才在初次插入时继承源副本的 replyDismissedAt。
@@ -87,13 +87,18 @@ export async function saveInsight(
     extracted: insight.extracted,
     phishing: insight.phishing,
     model: insight.model,
+    usedMailboxModel: opts?.usedMailboxModel ?? false,
   };
-  const [row] = await db
-    .insert(messageInsights)
-    .values({ messageId, ...fields, ...(opts?.initialReplyDismissedAt ? { replyDismissedAt: opts.initialReplyDismissedAt } : {}) })
-    .onConflictDoUpdate({ target: messageInsights.messageId, set: { ...fields, createdAt: new Date() } })
-    .returning();
-  return row!;
+  // 来源标记和 AI 标签必须一起提交，避免恢复默认时把旧的独立标签当作默认结果复用。
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(messageInsights)
+      .values({ messageId, ...fields, ...(opts?.initialReplyDismissedAt ? { replyDismissedAt: opts.initialReplyDismissedAt } : {}) })
+      .onConflictDoUpdate({ target: messageInsights.messageId, set: { ...fields, createdAt: new Date() } })
+      .returning();
+    if (opts?.labelIds) await applyAiLabels(tx, messageId, opts.labelIds);
+    return row!;
+  });
 }
 
 /**
@@ -116,17 +121,32 @@ async function copiesOf(m: Message): Promise<number[]> {
   return rows.map((r) => r.id);
 }
 
+// 复用和重新分析同步共用同一条件：邮箱现在跟随默认，结果当初也来自默认。推送去重仍看全部副本。
+function shareableCopies(copies: number[]) {
+  return and(inArray(messages.id, copies), isNull(accounts.analysisModel), eq(messageInsights.usedMailboxModel, false));
+}
+
 /** 副本已有的分析结果（取最新的一份）和它上面 AI 打的标签；AI 钓鱼判断按单封邮件算，不跨副本复用 */
 async function copiedInsight(copies: number[]) {
   if (!copies.length) return null;
-  const [src] = await db.select().from(messageInsights).where(inArray(messageInsights.messageId, copies)).orderBy(desc(messageInsights.createdAt)).limit(1);
-  if (!src) return null;
-  const labels = await db
-    .select({ labelId: messageLabels.labelId })
-    .from(messageLabels)
-    .where(and(eq(messageLabels.messageId, src.messageId), eq(messageLabels.source, 'ai'), eq(messageLabels.removed, false)));
-  const { messageId, createdAt: _, phishing: __, replyDismissedAt, ...insight } = src;
-  return { from: messageId, insight: { ...insight, phishing: null }, replyDismissedAt, labelIds: labels.map((l) => l.labelId) };
+  const [row] = await db
+    .select({
+      insight: messageInsights,
+      labelIds: sql<number[]>`ARRAY(
+        SELECT ${messageLabels.labelId} FROM ${messageLabels}
+        WHERE ${messageLabels.messageId} = ${messageInsights.messageId}
+          AND ${messageLabels.source} = 'ai' AND NOT ${messageLabels.removed}
+      )`,
+    })
+    .from(messageInsights)
+    .innerJoin(messages, eq(messages.id, messageInsights.messageId))
+    .innerJoin(accounts, eq(accounts.id, messages.accountId))
+    .where(shareableCopies(copies))
+    .orderBy(desc(messageInsights.createdAt))
+    .limit(1);
+  if (!row) return null;
+  const { messageId, createdAt: _, phishing: __, replyDismissedAt, ...insight } = row.insight;
+  return { from: messageId, insight: { ...insight, phishing: null }, replyDismissedAt, labelIds: row.labelIds };
 }
 
 /** 已经为某个副本推送过的渠道：一个渠道对同一封邮件只推送一次 */
@@ -151,7 +171,7 @@ async function notifiedForCopies(copies: number[]): Promise<number[]> {
 }
 
 /**
- * 同一封邮件的副本串行处理：后到的那份等前一份分析完，直接复用结果，不再调用 AI。
+ * 同一封邮件的副本串行处理：后到的那份等前一份分析完，跟随默认的邮箱可以复用结果。
  * inflightNotified 记下刚推送过、任务结果还没写进 jobs 表的渠道
  */
 const copyLocks = new Map<string, Promise<void>>();
@@ -271,23 +291,24 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
 
   // 1. AI 分析（入库保留原始摘要，读取、规则和通知时按当前安全等级实时降级，避免误报后不可恢复）
   let insight = (await db.query.messageInsights.findFirst({ where: eq(messageInsights.messageId, m.id) })) ?? null;
-  const ai = await getAiConfig();
+  const ai = await getAiSettings();
+  const acc = await db.query.accounts.findFirst({ columns: { email: true, analysisModel: true }, where: eq(accounts.id, m.accountId) });
+  if (!acc) return { skipped: '邮箱已不存在' };
   // 自动分析看开关和范围；补做（analyzeOnly）和重新分析是手动发起的，只要求 AI 启用
   const auto = ai.analysisEnabled && (!ai.accountIds || ai.accountIds.includes(m.accountId));
   // 忽略名单里的发件人一律不送给 AI，手动重新分析也一样
   const ignored = await isIgnoredSender(m.fromAddress);
   if (ignored) result.ai = '发件人在忽略名单里';
   const aiApplies = ai.enabled && !ignored && (auto || !!payload.analyzeOnly || !!payload.reanalyze);
-  // 其他邮箱里的副本已经分析过，直接复用，不再调用 AI（重新分析除外）
-  const copied = !insight && !payload.reanalyze && aiApplies ? await copiedInsight(copies) : null;
+  const copied = !acc.analysisModel && !insight && !payload.reanalyze && aiApplies ? await copiedInsight(copies) : null;
   if (copied) {
-    insight = await saveInsight(m.id, copied.insight, { initialReplyDismissedAt: copied.replyDismissedAt });
-    await applyAiLabels(m.id, copied.labelIds);
+    insight = await saveInsight(m.id, copied.insight, { initialReplyDismissedAt: copied.replyDismissedAt, labelIds: copied.labelIds });
     result.category = insight.category;
     result.copiedFrom = copied.from;
     bus.publish({ type: 'messages.updated', accountId: m.accountId, folderId: m.folderId });
   } else if ((!insight || payload.reanalyze) && aiApplies) {
     try {
+      const config = resolveAnalysis(ai, acc.analysisModel);
       let facts: string | null = null;
       try {
         facts = await aiSecurityFacts(m);
@@ -295,23 +316,22 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
         console.warn(`[security] 邮件 ${m.id} 获取 AI 安全事实失败`, errorMessage(err));
       }
       const budgetConfirmed = payload.analyzeOnly === true && payload.budgetConfirmed === true;
-      const out = await classifyMessage(m, { ...ai, budgetConfirmed }, await promptLabels(), { securityFacts: facts });
-      insight = await saveInsight(m.id, out.insight);
-      await applyAiLabels(m.id, out.labelIds);
+      const out = await classifyMessage(m, { ...config, budgetConfirmed }, acc.email, await promptLabels(), { securityFacts: facts });
+      insight = await saveInsight(m.id, out.insight, { usedMailboxModel: config.usedMailboxModel, labelIds: out.labelIds });
       result.category = insight.category;
       if (out.labelIds.length) result.labels = out.labelIds;
       bus.publish({ type: 'messages.updated', accountId: m.accountId, folderId: m.folderId });
-      // 重新分析时，已有分析结果的副本一起更新（保留各自独立的 phishing 判断和 replyDismissedAt 状态），免得各邮箱看到的不一样
-      if (payload.reanalyze && copies.length) {
+      // 仅同步同样跟随默认的副本，保留各自的 phishing 判断和 replyDismissedAt 状态
+      if (payload.reanalyze && !acc.analysisModel && copies.length) {
         const { messageId: _, createdAt: __, phishing: ___, replyDismissedAt: ____, ...fresh } = insight;
         const synced = await db
           .select({ id: messages.id, accountId: messages.accountId, folderId: messages.folderId, phishing: messageInsights.phishing })
           .from(messages)
           .innerJoin(messageInsights, eq(messageInsights.messageId, messages.id))
-          .where(inArray(messages.id, copies));
+          .innerJoin(accounts, eq(accounts.id, messages.accountId))
+          .where(shareableCopies(copies));
         for (const c of synced) {
-          await saveInsight(c.id, { ...fresh, phishing: c.phishing });
-          await applyAiLabels(c.id, out.labelIds);
+          await saveInsight(c.id, { ...fresh, phishing: c.phishing }, { labelIds: out.labelIds });
           bus.publish({ type: 'messages.updated', accountId: c.accountId, folderId: c.folderId });
         }
         if (synced.length) result.syncedCopies = synced.map((c) => c.id);
@@ -342,12 +362,8 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
   const notified = new Set<number>(await notifiedForCopies(copies));
   const already = new Set(notified);
   const matched: string[] = [];
-  const [labelIds, knownLabels, acc] = await Promise.all([
-    messageLabelIds(m.id),
-    allLabelIds(),
-    db.query.accounts.findFirst({ columns: { email: true }, where: eq(accounts.id, m.accountId) }),
-  ]);
-  const mailbox = acc?.email;
+  const [labelIds, knownLabels] = await Promise.all([messageLabelIds(m.id), allLabelIds()]);
+  const mailbox = acc.email;
   for (const rule of junk ? [] : (await listRules()).filter((r) => r.enabled)) {
     if (!ruleMatches(rule, { message: m, insight, labelIds, knownLabels })) continue;
     const actions = await runActions(rule, m, insight, notified, mailbox, security.verdict);
@@ -408,7 +424,7 @@ const IN_INBOX = sql`(${folders.specialUse} = '\\Inbox' OR upper(${folders.path}
 
 export async function backfillInsights(limit: number, accountIds?: number[], budgetConfirmed = false) {
   const rows = await db
-    .select({ id: messages.id })
+    .select({ id: messages.id, accountId: messages.accountId })
     .from(messages)
     .innerJoin(folders, eq(folders.id, messages.folderId))
     .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
@@ -422,6 +438,7 @@ export async function backfillInsights(limit: number, accountIds?: number[], bud
     )
     .orderBy(desc(messages.date))
     .limit(Math.min(limit, 1000));
+  await checkAnalysisModels([...new Set(rows.map((r) => r.accountId))]);
   for (const r of rows) await enqueue('process_message', { messageId: r.id, analyzeOnly: true, budgetConfirmed });
   return { queued: rows.length };
 }
