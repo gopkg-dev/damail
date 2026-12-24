@@ -163,6 +163,7 @@ export const config = {
   masterKey: loadMasterKey(),
   cookieSecure: env.COOKIE_SECURE === 'true',
   publicUrl,
+  publicUrlExplicit: Boolean(env.PUBLIC_URL),
   syncEnabled: env.SYNC_ENABLED !== 'false',
   // 默认轮询间隔（每个邮箱可以单独设置）：非 INBOX 文件夹按此轮询；INBOX 走 IDLE，同时按此间隔兜底
   pollIntervalMs: Number(env.POLL_INTERVAL_SEC ?? 300) * 1000,

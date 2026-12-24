@@ -49,6 +49,14 @@ Clients that cannot take an API key, such as ChatGPT, sign in with OAuth — see
 - Keys can only change drafts they created; approving or rejecting happens in the web app only
 - Model and notification channel settings contain secrets and can only be managed in the web app
 
+## Reading and downloading attachments
+
+Call `get_email`, then pass the message ID and `attachments[].index` to `get_attachment`, for example `{"message_id":42,"index":0}`. The tool previews text and images. For PDFs up to 15 MB it reports `pageCount` when available and extracts up to 200,000 characters (`truncated: true` if cut short). Scans and encrypted PDFs may return a `note` instead.
+
+Every attachment includes a private `downloadUrl` and an ISO expiry time, `downloadExpiresAt`. Send a GET request directly to that URL within 5 minutes to save the original bytes, including any PDF signatures. No cookie or API key is needed. Revoking access or removing the mailbox from scope blocks the link immediately. Call `get_attachment` again for a fresh link.
+
+For files up to 5 MB, set `include_base64` to `true` to also receive `contentBase64` in the metadata.
+
 ## Adding attachments to a draft
 
 Create the draft with `create_draft`, then call `add_attachment` once per file. Pass exactly one source:

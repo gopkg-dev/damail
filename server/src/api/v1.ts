@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
+import { authorizeAttachment } from '../auth/attachment.js';
 import { actorOf, readSession, requireAuth, requireScope, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { errorMessage } from '../lib/db-errors.js';
@@ -142,6 +143,22 @@ function contentDisposition(kind: 'inline' | 'attachment', filename: string) {
 
 // 允许浏览器内联预览的类型；其他一律强制下载，避免附件里的 HTML/SVG 在本站同源执行
 const INLINE_SAFE = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|text\/plain)$/i;
+
+export const attachmentDownloadRoutes = new Hono<AppEnv>().get('/download', async (c) => {
+  const access = await authorizeAttachment(c.req.query('token'));
+  if (!access) return c.json({ error: 'invalid_or_expired_token' }, 401);
+  const { auth, mid, idx } = access;
+  c.set('auth', auth);
+  const att = await getAttachment(auth.scope, mid, idx);
+  if (!att) return c.json({ error: 'not found' }, 404);
+  return c.body(new Uint8Array(att.content), 200, {
+    'content-type': 'application/octet-stream',
+    'content-disposition': contentDisposition('attachment', att.filename),
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+  });
+});
 
 export const v1Routes = new Hono<AppEnv>()
   .use(requireAuth('read'))

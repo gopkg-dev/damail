@@ -18,6 +18,7 @@ export type AuthContext = {
   scopes: string[];
   scope: Scope;
   apiKeyId?: number;
+  sessionVersion?: string;
   // MCP OAuth 授权（kind === 'oauth'）：scopes 为 mail:* 形式
   oauth?: { authorizationId: number; clientId: string; scopes: OAuthScope[] };
   // 规则等系统内部发起的操作，用于审计日志
@@ -52,9 +53,8 @@ function remember(userId: number, u: SessionState) {
 const loadSessionState = (userId: number) =>
   db.query.users.findFirst({ where: eq(users.id, userId), columns: { passwordHash: true, sessionEpoch: true } });
 
-async function currentVersion(userId: number) {
-  const cached = versions.get(userId);
-  if (cached) return cached.v;
+/** 下载时直接查库，其他实例上的退出登录也要立即生效。 */
+export async function currentSessionVersion(userId: number) {
   const user = await loadSessionState(userId);
   return user ? remember(userId, user) : null;
 }
@@ -95,13 +95,17 @@ export async function revokeSessions(userId: number) {
   else versions.delete(userId);
 }
 
-export async function readSession(c: Context): Promise<number | null> {
+async function readSessionPayload(c: Context): Promise<SessionPayload | null> {
   const token = getCookie(c, COOKIE);
   if (!token) return null;
   const payload = verifySession<SessionPayload>(token);
   if (!payload || payload.exp < Date.now() / 1000) return null;
-  if (!payload.pv || payload.pv !== (await currentVersion(payload.uid))) return null;
-  return payload.uid;
+  const version = versions.get(payload.uid)?.v ?? await currentSessionVersion(payload.uid);
+  return payload.pv && payload.pv === version ? payload : null;
+}
+
+export async function readSession(c: Context): Promise<number | null> {
+  return (await readSessionPayload(c))?.uid ?? null;
 }
 
 async function resolveApiKey(token: string): Promise<AuthContext | null> {
@@ -150,8 +154,8 @@ export function requireAuth(scope?: string, opts: { oauth?: boolean } = {}): Mid
       else if (oauthEnabled()) auth = await resolveOAuthToken(token);
       if (!auth) return deny(c, { code: 'invalid_token', description: 'The access token is invalid, expired or revoked' });
     } else {
-      const uid = await readSession(c);
-      if (uid) auth = { kind: 'session', userId: uid, scopes: SESSION_SCOPES, scope: { accountIds: null } };
+      const session = await readSessionPayload(c);
+      if (session) auth = { kind: 'session', userId: session.uid, sessionVersion: session.pv, scopes: SESSION_SCOPES, scope: { accountIds: null } };
     }
     if (!auth) return deny(c);
     await adoptUserLocale(auth.userId);

@@ -49,6 +49,14 @@ ChatGPT 等不方便填 Key 的客户端用 OAuth 登录授权，见 [ChatGPT �
 - Key 只能修改自己创建的草稿；审批（批准 / 拒绝）只能在网页上操作
 - 模型配置和通知渠道的配置含密钥，只能在网页上管理
 
+## 读取和下载附件
+
+先调用 `get_email`，再把邮件 ID 和 `attachments[].index` 传给 `get_attachment`，例如 `{"message_id":42,"index":0}`。工具支持预览文本和图片。对于不超过 15 MB 的 PDF，工具会在能读取页数时返回 `pageCount`，最多提取 20 万字符，截断时标记 `truncated: true`。扫描件或加密 PDF 可能只返回元信息和 `note` 说明。
+
+所有附件都会返回私密下载链接 `downloadUrl` 和 ISO 格式的到期时间 `downloadExpiresAt`。5 分钟内直接对该链接发起 GET 请求即可保存原文件，保留 PDF 电子签名，无需附带 Cookie 或 API Key。撤销授权或移除对应邮箱的访问权限后，链接立即失效。链接过期后可再次调用 `get_attachment` 获取新链接。
+
+对于不超过 5 MB 的附件，传入 `include_base64: true` 还可在元信息中获得原文件的 `contentBase64`。
+
 ## 给草稿添加附件
 
 先用 `create_draft` 建好草稿，再用 `add_attachment` 逐个添加，每次一个文件。内容来源三选一：

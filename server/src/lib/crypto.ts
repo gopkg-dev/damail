@@ -11,6 +11,7 @@ function subKey(purpose: string): Buffer {
 // 派生标签沿用项目改名（MailHub → DaMail）前的名字：改了会导致已加密保存的邮箱凭证无法解密，不能修改
 const encKey = subKey('mailhub:secrets');
 const sessionKey = subKey('mailhub:session');
+const attachmentTokenKey = subKey('mailhub:attachment-token');
 const stableIdKey = subKey('mailhub:stable-id');
 
 /** 由 scope 派生稳定的 UUID 形式 ID：同一实例同一 scope 始终相同，不同实例互不相同，反推不出 scope */
@@ -55,17 +56,17 @@ export function sha256(input: string | Buffer): string {
   return createHash('sha256').update(input).digest('hex');
 }
 
-/** 会话令牌：base64url(json).hmac */
-export function signSession(payload: object): string {
+/** 签名令牌：base64url(json).hmac */
+function signToken(payload: object, key: Buffer): string {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = createHmac('sha256', sessionKey).update(body).digest('base64url');
+  const sig = createHmac('sha256', key).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
 
-export function verifySession<T>(token: string): T | null {
-  const [body, sig] = token.split('.');
-  if (!body || !sig) return null;
-  const expected = createHmac('sha256', sessionKey).update(body).digest('base64url');
+function verifyToken<T>(token: string, key: Buffer): T | null {
+  const [body, sig, extra] = token.split('.', 3);
+  if (!body || !sig || extra !== undefined) return null;
+  const expected = createHmac('sha256', key).update(body).digest('base64url');
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
@@ -74,6 +75,22 @@ export function verifySession<T>(token: string): T | null {
   } catch {
     return null;
   }
+}
+
+export function signSession(payload: object): string {
+  return signToken(payload, sessionKey);
+}
+
+export function verifySession<T>(token: string): T | null {
+  return verifyToken<T>(token, sessionKey);
+}
+
+export function signAttachmentToken(payload: object): string {
+  return signToken(payload, attachmentTokenKey);
+}
+
+export function verifyAttachmentToken<T>(token: string): T | null {
+  return verifyToken<T>(token, attachmentTokenKey);
 }
 
 export function generateApiKey(): string {

@@ -220,7 +220,8 @@ export function auditRequests(source: AuditSource): MiddlewareHandler<AppEnv> {
 
     const status = c.res.status;
     const auth = c.get('auth') as AuthContext | undefined;
-    const open = auth?.kind === 'apiKey' || auth?.kind === 'oauth';
+    // 通过会话签发的下载链接也属于开放接口调用。
+    const open = auth?.kind === 'apiKey' || auth?.kind === 'oauth' || c.req.path === '/api/v1/attachments/download';
     // /api/* 下没有带 Authorization 头的请求来自网页（登录会话、登录页）
     const finalSource: AuditSource = source === 'api' && !open && c.req.header('authorization') === undefined ? 'web' : source;
     ctx.source = finalSource;

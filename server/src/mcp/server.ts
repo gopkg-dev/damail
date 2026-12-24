@@ -4,7 +4,9 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
 import { detectMimeType } from 'nodemailer/lib/mime-funcs';
+import { extractText, getDocumentProxy } from 'unpdf';
 import { z } from 'zod';
+import { attachmentDownload } from '../auth/attachment.js';
 import { actorOf, requireAuth, type AppEnv, type AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
@@ -237,6 +239,44 @@ async function attachmentFile(auth: AuthContext, a: AttachmentInput) {
 }
 
 const TEXT_TYPES = /^(text\/|application\/(json|xml|csv|javascript))/i;
+const PDF_TEXT_LIMIT = 200_000;
+
+async function readPdf(content: Buffer, meta: object) {
+  if (content.length > 15_000_000) {
+    return json({ ...meta, note: L('PDF 超过 15 MB，请使用 downloadUrl 下载原文件', 'PDF exceeds 15 MB. Use downloadUrl to download the original file.') });
+  }
+  let pageCount: number | undefined;
+  try {
+    // PDF.js 可能接管传入的缓冲区。逐页读取，达到输出上限后停止解析后续页。
+    const pdf = await getDocumentProxy(new Uint8Array(content), { verbosity: 0 });
+    try {
+      pageCount = pdf.numPages;
+      let text = '';
+      for (let page = 1; page <= pdf.numPages; page++) {
+        const result = await extractText(pdf, { pages: [page], mergePages: true });
+        const line = result.text.trim();
+        if (!line) continue;
+        text += (text ? '\n\n' : '') + line;
+        if (text.length > PDF_TEXT_LIMIT) break;
+      }
+      if (text) {
+        const truncated = text.length > PDF_TEXT_LIMIT;
+        const info = { ...meta, pageCount, ...(truncated ? { truncated: true } : {}) };
+        if (truncated) text = text.slice(0, PDF_TEXT_LIMIT) + L('\n[文字已截断]', '\n[Text truncated]');
+        return { content: [{ type: 'text' as const, text: JSON.stringify(info) + '\n\n' + text }] };
+      }
+    } finally {
+      await pdf.loadingTask.destroy();
+    }
+  } catch {
+    // 加密、损坏等解析失败的 PDF 仍可下载原件。
+  }
+  return json({
+    ...meta,
+    ...(pageCount ? { pageCount } : {}),
+    note: L('未能提取 PDF 文字，文件可能是扫描件、已加密或已损坏。可使用 downloadUrl 下载原文件。', 'No text could be extracted. The PDF may be scanned, encrypted or damaged. Use downloadUrl to download the original file.'),
+  });
+}
 
 /** 所有 OAuth 可申请的工具对应的内部权限：OAuth 连接时全部可见，便于客户端按需逐步授权 */
 const OAUTH_VISIBLE = [...new Set(Object.values(OAUTH_SCOPES).map((s) => s.internal))];
@@ -301,7 +341,7 @@ function guardTools(server: McpServer, auth: AuthContext) {
   };
 }
 
-export function createMcpServer(auth: AuthContext) {
+export function createMcpServer(auth: AuthContext, baseUrl = config.publicUrl) {
   const oauth = auth.kind === 'oauth';
   // 决定注册哪些工具；真正能否调用由 guardTools 按 auth.scopes 判断
   const visible = oauth ? OAUTH_VISIBLE : auth.scopes;
@@ -449,17 +489,34 @@ export function createMcpServer(auth: AuthContext) {
     'get_attachment',
     {
       title: L('读取附件', 'Read attachment'),
-      description: L('读取邮件附件。文本类附件（txt/csv/json/html 等）直接返回内容，图片以图片形式返回，其他类型只返回元信息。', 'Read an email attachment. Text attachments (txt/csv/json/html, etc.) return their content, images are returned as images, other types return metadata only.'),
+      description: L(
+        '读取邮件附件。支持文本、图片和不超过 15 MB 的 PDF（最多提取 20 万字符）。所有类型均返回原件下载链接 downloadUrl 和到期时间 downloadExpiresAt，5 分钟内可直接 GET 下载。需要 Base64 时传 include_base64: true（限 5 MB）。',
+        'Read text, images and PDFs up to 15 MB (up to 200,000 extracted characters). Every attachment includes downloadUrl and downloadExpiresAt. GET the original file directly within 5 minutes. Set include_base64 to true for Base64 output (up to 5 MB).',
+      ),
       inputSchema: {
         message_id: z.number().int(),
         index: z.number().int().min(0).describe(L('附件序号（get_email 返回的 attachments[].index）', 'Attachment index (attachments[].index from get_email)')),
+        include_base64: z.boolean().optional().describe(L('在元信息中附带原文件的 contentBase64（限 5 MB）', 'Include the original file as contentBase64 in metadata (up to 5 MB)')),
       },
       annotations: readOnly,
     },
-    async ({ message_id, index }) => {
+    async ({ message_id, index, include_base64 }) => {
       const att = await getAttachment(scope, message_id, index);
       if (!att) return error(L('附件不存在或无权访问', 'Attachment does not exist or is not accessible'));
-      const meta = { filename: att.filename, contentType: att.contentType, size: att.content.length };
+      if (include_base64 && att.content.length > 5_000_000) {
+        return error(L('附件超过 5 MB，请使用 downloadUrl 下载原文件', 'Attachment exceeds 5 MB; use downloadUrl to download the original file'));
+      }
+      const meta = {
+        filename: att.filename,
+        contentType: att.contentType,
+        size: att.content.length,
+        ...await attachmentDownload(auth, baseUrl, message_id, index),
+        ...(include_base64 ? { contentBase64: att.content.toString('base64') } : {}),
+      };
+      const mime = att.contentType.split(';')[0]!.trim().toLowerCase();
+      if (mime === 'application/pdf' || (mime === 'application/octet-stream' && /\.pdf$/i.test(att.filename))) {
+        return readPdf(att.content, meta);
+      }
       if (TEXT_TYPES.test(att.contentType) && att.content.length <= 500_000) {
         return { content: [{ type: 'text' as const, text: `${JSON.stringify(meta)}\n\n${att.content.toString('utf8')}` }] };
       }
@@ -467,11 +524,11 @@ export function createMcpServer(auth: AuthContext) {
         return {
           content: [
             { type: 'text' as const, text: JSON.stringify(meta) },
-            { type: 'image' as const, data: att.content.toString('base64'), mimeType: att.contentType },
+            { type: 'image' as const, data: meta.contentBase64 ?? att.content.toString('base64'), mimeType: att.contentType },
           ],
         };
       }
-      return json({ ...meta, note: L('该类型附件暂不支持直接读取内容（PDF/Office 解析将在后续版本提供）', 'Reading this attachment type is not supported yet (PDF/Office parsing is planned)') });
+      return json({ ...meta, note: L('可使用 downloadUrl 下载原文件', 'Use downloadUrl to download the original file.') });
     },
   );
 
@@ -1169,6 +1226,19 @@ async function missingToolScopes(req: Request, auth: AuthContext): Promise<OAuth
   return [...missing];
 }
 
+function downloadBaseUrl(req: Request) {
+  if (config.publicUrlExplicit) return config.publicUrl;
+  const url = URL.parse(req.url);
+  const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const protocol = proto === 'https' || proto === 'http' ? proto + ':' : url?.protocol;
+  const host = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host');
+  if (host && protocol && !/[\s/@?#\\]/.test(host)) {
+    const origin = URL.parse(protocol + '//' + host)?.origin;
+    if (origin) return origin;
+  }
+  return url?.origin ?? config.publicUrl;
+}
+
 /** 无状态 Streamable HTTP：每个请求独立创建 server + transport */
 export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: true })).all('/', async (c) => {
   // 无状态 Streamable HTTP 只接受 POST，避免 GET 建立的独立 SSE 流随请求结束立即关闭。
@@ -1189,7 +1259,7 @@ export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: tru
     // SDK 默认只收 4 MB
     maxRequestBodySize: config.maxMcpRequestBytes,
   });
-  const server = createMcpServer(auth);
+  const server = createMcpServer(auth, downloadBaseUrl(c.req.raw));
   await server.connect(transport);
   // 取消消息只可能针对同一批里的调用（每个请求独立的 server）。SDK 取消后不再回复，整个请求会一直挂着、
   // 审计也写不出来，而工具照样会执行，所以忽略它，正常返回结果（协议允许忽略）
