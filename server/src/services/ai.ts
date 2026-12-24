@@ -329,7 +329,10 @@ export async function checkAnalysisModels(accountIds: number[]) {
   const rows = await db.select({ name: accounts.name, override: accounts.analysisModel }).from(accounts).where(inArray(accounts.id, accountIds));
   for (const row of rows) {
     const error = analysisModelError(s, row.override);
-    if (error) throw new ActionError(L(`${row.name}：${error}`, `${row.name}: ${error}`));
+    if (error) {
+      const reason = L(`${row.name}：${error}`, `${row.name}: ${error}`);
+      throw new ActionError(accountIds.length > 1 ? L(`本批次未加入队列。${reason}`, `No messages were queued. ${reason}`) : reason);
+    }
   }
 }
 

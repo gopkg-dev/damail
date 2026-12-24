@@ -66,6 +66,7 @@ Mail received before you turned analysis on is not analyzed automatically. Under
 - Processes newest first, with progress shown at the top of the page
 - **Only adds labels and summaries — no inbox rules, no notifications**
 - Already analyzed mail is skipped
+- If a mailbox in the batch has an invalid selection, DaMail names it and queues nothing. Fix that selection or narrow the scope before trying again.
 
 ## Tuning
 

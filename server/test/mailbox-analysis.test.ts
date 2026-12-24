@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { Browser, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -148,6 +148,16 @@ test('相同邮件按邮箱调用不同渠道，重新分析不改另一个邮�
   assert.deepEqual(usage.map((r) => [r.purpose, r.model, r.cost]), [['classify', 'large', 0.04], ['classify', 'large', 0.04]]);
 });
 
+test('跟随默认的邮箱仍一起复用结果和 AI 标签', async () => {
+  await request('/api/admin/ai', { ...main, channelId: 'y', model: 'large' });
+  const a = env.messages.work.id;
+  const b = env.messages.home.id;
+  await processMail(a);
+  assert.equal((await processMail(b)).copiedFrom, a);
+  assert.equal((await labels(b))[0]?.labelId, labelId);
+  assert.equal(calls.length, 1);
+});
+
 test('恢复默认不分享旧的独立结果，重新分析后才恢复默认副本复用', async () => {
   const a = env.messages.work.id;
   const b = env.messages.home.id;
@@ -164,6 +174,30 @@ test('恢复默认不分享旧的独立结果，重新分析后才恢复默认�
   assert.equal((await insight(a))?.usedMailboxModel, false);
   assert.deepEqual(await labels(a), []);
   assert.deepEqual(calls.map((c) => c.model), ['large', 'default', 'default', 'default']);
+});
+
+test('恢复默认后标签更新失败，分析结果和来源一起回滚，旧标签不会复制到其他邮箱', async () => {
+  const a = env.messages.work.id;
+  const b = env.messages.home.id;
+  await setModel(work, large);
+  await processMail(a);
+  const old = await insight(a);
+  assert.equal(old?.usedMailboxModel, true);
+  await setModel(work, null);
+  await env.db.execute(sql`
+    CREATE FUNCTION fail_label_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'simulated label failure'; END $$;
+    CREATE TRIGGER fail_label_delete BEFORE DELETE ON message_labels FOR EACH ROW EXECUTE FUNCTION fail_label_delete();
+  `);
+  try {
+    assert.ok((await reanalyze(a)).aiError);
+    assert.deepEqual(await insight(a), old);
+    assert.equal((await labels(a))[0]?.labelId, labelId);
+  } finally {
+    await env.db.execute(sql`DROP FUNCTION fail_label_delete() CASCADE`);
+  }
+  assert.equal((await processMail(b)).copiedFrom, undefined);
+  assert.deepEqual(await labels(b), []);
 });
 
 test('已有默认结果后改用独立配置，不再被默认副本同步，也不自动重跑历史邮件', async () => {
@@ -216,6 +250,16 @@ test('拒绝无效邮箱、跨渠道模型和非法强度，删除模型或渠�
     assert.equal(await insight(b), undefined);
   }
   assert.deepEqual(calls.map((c) => c.model), ['default']);
+});
+
+test('混合补做在排队前提示失效邮箱，不会部分提交', async () => {
+  await setModel(home, large);
+  await request('/api/admin/ai', { ...main, channels: [x] });
+  const count = await env.db.$count(env.schema.jobs);
+  const { error } = await request('/api/admin/ai/backfill', { limit: 2 }, 400, 'POST');
+  assert.match(error, /未加入队列|No messages were queued/);
+  assert.ok(error.includes(env.accounts.home.name));
+  assert.equal(await env.db.$count(env.schema.jobs), count);
 });
 
 test('上游拒绝已保存的模型，保留失败记录，不换渠道重试', async () => {

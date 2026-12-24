@@ -75,7 +75,7 @@ function messageNotice(m: Message, insight: MessageInsight | null, event: EventN
 export async function saveInsight(
   messageId: number,
   insight: Omit<MessageInsight, 'messageId' | 'createdAt' | 'replyDismissedAt' | 'usedMailboxModel'>,
-  opts?: { initialReplyDismissedAt?: Date | null; usedMailboxModel?: boolean },
+  opts?: { initialReplyDismissedAt?: Date | null; usedMailboxModel?: boolean; labelIds?: number[] },
 ) {
   // 只更新 AI 分析产生的字段；replyDismissedAt 是用户显式操作，重新分析（onConflictDoUpdate）绝不覆盖。
   // 只有从同邮件副本首次复用分析结果时，才在初次插入时继承源副本的 replyDismissedAt。
@@ -89,12 +89,16 @@ export async function saveInsight(
     model: insight.model,
     usedMailboxModel: opts?.usedMailboxModel ?? false,
   };
-  const [row] = await db
-    .insert(messageInsights)
-    .values({ messageId, ...fields, ...(opts?.initialReplyDismissedAt ? { replyDismissedAt: opts.initialReplyDismissedAt } : {}) })
-    .onConflictDoUpdate({ target: messageInsights.messageId, set: { ...fields, createdAt: new Date() } })
-    .returning();
-  return row!;
+  // 来源标记和 AI 标签必须一起提交，避免恢复默认时把旧的独立标签当作默认结果复用。
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(messageInsights)
+      .values({ messageId, ...fields, ...(opts?.initialReplyDismissedAt ? { replyDismissedAt: opts.initialReplyDismissedAt } : {}) })
+      .onConflictDoUpdate({ target: messageInsights.messageId, set: { ...fields, createdAt: new Date() } })
+      .returning();
+    if (opts?.labelIds) await applyAiLabels(tx, messageId, opts.labelIds);
+    return row!;
+  });
 }
 
 /**
@@ -126,7 +130,14 @@ function shareableCopies(copies: number[]) {
 async function copiedInsight(copies: number[]) {
   if (!copies.length) return null;
   const [row] = await db
-    .select({ insight: messageInsights })
+    .select({
+      insight: messageInsights,
+      labelIds: sql<number[]>`ARRAY(
+        SELECT ${messageLabels.labelId} FROM ${messageLabels}
+        WHERE ${messageLabels.messageId} = ${messageInsights.messageId}
+          AND ${messageLabels.source} = 'ai' AND NOT ${messageLabels.removed}
+      )`,
+    })
     .from(messageInsights)
     .innerJoin(messages, eq(messages.id, messageInsights.messageId))
     .innerJoin(accounts, eq(accounts.id, messages.accountId))
@@ -134,13 +145,8 @@ async function copiedInsight(copies: number[]) {
     .orderBy(desc(messageInsights.createdAt))
     .limit(1);
   if (!row) return null;
-  const src = row.insight;
-  const labels = await db
-    .select({ labelId: messageLabels.labelId })
-    .from(messageLabels)
-    .where(and(eq(messageLabels.messageId, src.messageId), eq(messageLabels.source, 'ai'), eq(messageLabels.removed, false)));
-  const { messageId, createdAt: _, phishing: __, replyDismissedAt, ...insight } = src;
-  return { from: messageId, insight: { ...insight, phishing: null }, replyDismissedAt, labelIds: labels.map((l) => l.labelId) };
+  const { messageId, createdAt: _, phishing: __, replyDismissedAt, ...insight } = row.insight;
+  return { from: messageId, insight: { ...insight, phishing: null }, replyDismissedAt, labelIds: row.labelIds };
 }
 
 /** 已经为某个副本推送过的渠道：一个渠道对同一封邮件只推送一次 */
@@ -296,8 +302,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
   const aiApplies = ai.enabled && !ignored && (auto || !!payload.analyzeOnly || !!payload.reanalyze);
   const copied = !acc.analysisModel && !insight && !payload.reanalyze && aiApplies ? await copiedInsight(copies) : null;
   if (copied) {
-    insight = await saveInsight(m.id, copied.insight, { initialReplyDismissedAt: copied.replyDismissedAt });
-    await applyAiLabels(m.id, copied.labelIds);
+    insight = await saveInsight(m.id, copied.insight, { initialReplyDismissedAt: copied.replyDismissedAt, labelIds: copied.labelIds });
     result.category = insight.category;
     result.copiedFrom = copied.from;
     bus.publish({ type: 'messages.updated', accountId: m.accountId, folderId: m.folderId });
@@ -312,8 +317,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
       }
       const budgetConfirmed = payload.analyzeOnly === true && payload.budgetConfirmed === true;
       const out = await classifyMessage(m, { ...config, budgetConfirmed }, acc.email, await promptLabels(), { securityFacts: facts });
-      insight = await saveInsight(m.id, out.insight, { usedMailboxModel: config.usedMailboxModel });
-      await applyAiLabels(m.id, out.labelIds);
+      insight = await saveInsight(m.id, out.insight, { usedMailboxModel: config.usedMailboxModel, labelIds: out.labelIds });
       result.category = insight.category;
       if (out.labelIds.length) result.labels = out.labelIds;
       bus.publish({ type: 'messages.updated', accountId: m.accountId, folderId: m.folderId });
@@ -327,8 +331,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
           .innerJoin(accounts, eq(accounts.id, messages.accountId))
           .where(shareableCopies(copies));
         for (const c of synced) {
-          await saveInsight(c.id, { ...fresh, phishing: c.phishing });
-          await applyAiLabels(c.id, out.labelIds);
+          await saveInsight(c.id, { ...fresh, phishing: c.phishing }, { labelIds: out.labelIds });
           bus.publish({ type: 'messages.updated', accountId: c.accountId, folderId: c.folderId });
         }
         if (synced.length) result.syncedCopies = synced.map((c) => c.id);

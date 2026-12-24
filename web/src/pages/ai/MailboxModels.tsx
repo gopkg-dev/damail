@@ -103,10 +103,10 @@ function ModelEditor({ account, settings, override, close }: {
             </Form.Item>
             {channel?.provider === 'anthropic' && (
               <Form.Item label={t.aiSettings.effort} style={{ margin: 0 }}>
-                <Segmented
-                  block
+                <Select
+                  aria-label={t.aiSettings.effort}
                   value={effort}
-                  options={(['low', 'medium', 'high'] as const).map((v) => ({ value: v, label: t.assistant.effort[v] }))}
+                  options={(['low', 'medium', 'high', 'xhigh', 'max'] as const).map((v) => ({ value: v, label: t.assistant.effort[v] }))}
                   onChange={setEffort}
                 />
               </Form.Item>

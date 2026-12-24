@@ -269,8 +269,8 @@ export async function setBatchLabels(scope: Scope, change: ({ threadIds: string[
  * AI 分析后更新这封邮件上 AI 打的标签：去掉这次没选的，加上新选的。
  * 手动加的、手动去掉的、采用推荐时打的都不动
  */
-export async function applyAiLabels(messageId: number, labelIds: number[]) {
-  await db
+export async function applyAiLabels(tx: Pick<typeof db, 'delete' | 'insert'>, messageId: number, labelIds: number[]) {
+  await tx
     .delete(messageLabels)
     .where(
       and(
@@ -281,7 +281,7 @@ export async function applyAiLabels(messageId: number, labelIds: number[]) {
       ),
     );
   if (labelIds.length)
-    await db
+    await tx
       .insert(messageLabels)
       .values(labelIds.map((labelId) => ({ messageId, labelId, source: 'ai' })))
       .onConflictDoNothing();
