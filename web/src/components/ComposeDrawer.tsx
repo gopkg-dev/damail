@@ -197,6 +197,7 @@ function RecipientSelect({
       suffixIcon={null}
       tokenSeparators={[',', ';', '，', '；', '\n']}
       showSearch={{ searchValue: search, onSearch: setSearch, filterOption: false }}
+      onSelect={() => setSearch('')}
       onBlur={commit}
       notFoundContent={null}
       options={(search.trim() ? (contacts.data ?? []) : []).map((a) => ({ value: formatAddress(a), label: a.alias ? `${a.alias} · ${formatAddress(a)}` : formatAddress(a) }))}
