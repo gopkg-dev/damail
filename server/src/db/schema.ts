@@ -264,6 +264,21 @@ export const messages = pgTable(
 );
 
 /**
+ * 中日韩短词的搜索索引（见 lib/cjk-grams.ts）。单独一张表：标记已读等更新不会碰到它。
+ * 迁移里有触发器：messages.search_text 被改写时删掉这里的旧记录，由写入方重新生成，漏掉的下次启动补建
+ */
+export const messageGrams = pgTable(
+  'message_grams',
+  {
+    messageId: bigint({ mode: 'number' })
+      .primaryKey()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    grams: integer().array().notNull(),
+  },
+  (t) => [index('message_grams_grams').using('gin', t.grams)],
+);
+
+/**
  * 服务器上消失的邮件：保留 7 天，不含正文。服务器只是暂时漏报时，同一个 UID 重新出现后用它恢复，
  * 见 services/removed-messages.ts
  */
