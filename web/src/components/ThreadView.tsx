@@ -47,6 +47,7 @@ import { folderLabel, formatAddress, formatSize, fromNow, fullDate, shortDate } 
 import { FileIcon } from '../lib/fileIcon';
 import { createPref } from '../lib/pref';
 import { cacheResolvedThread, readerKey } from '../lib/readerCache';
+import { readerQuery } from '../lib/readerQuery';
 import { orderMessages, type ThreadOrder } from '../lib/threadOrder';
 import { useFolders } from '../hooks/data';
 import { useIsCoarsePointer, useIsCompact, useIsMobile } from '../hooks/viewport';
@@ -485,15 +486,7 @@ export function ThreadView({
   const qc = useQueryClient();
   const compose = useCompose();
   const isMobile = useIsMobile();
-  const query = useQuery({
-    queryKey: readerKey(threadId, messageId),
-    queryFn: async (): Promise<Thread> => {
-      if (!messageId) return api<Thread>(`/api/v1/threads/${encodeURIComponent(threadId)}`);
-      // 逐封阅读只请求所选邮件，自动已读、删除、星标都只作用于这一封。
-      const m = await api<MessageDetail>(`/api/v1/messages/${messageId}`);
-      return { threadId: m.threadId, subject: m.subject, messages: [m] };
-    },
-  });
+  const query = useQuery(readerQuery(threadId, messageId));
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [acting, setActing] = useState<string | null>(null);
   const order = orderPref.use();
