@@ -5,6 +5,7 @@ import { actorOf, requireAuth, requireScope, requireSession, type AppEnv } from 
 import { db } from '../db/index.js';
 import { aiRequests, channels, jobs, rules, type Channel } from '../db/schema.js';
 import { L, t } from '../i18n/index.js';
+import { channelUsable } from '../lib/ai-channel.js';
 import { audit } from '../lib/audit.js';
 import { ActionError } from '../services/actions.js';
 import {
@@ -183,6 +184,8 @@ export const automationAdminRoutes = new Hono<AppEnv>()
   .get('/ai', async (c) =>
     c.json({
       ...publicAiSettings(await getAiSettings()),
+      // 默认模型的渠道能不能用，收信规则页面用来提示
+      channelReady: channelUsable(await getAiConfig()),
       categories: CATEGORIES,
       categoryLabels: Object.fromEntries(CATEGORIES.map((k) => [k, categoryLabel(k)])),
     }),
@@ -301,7 +304,8 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       .object({ limit: z.number().int().min(1).max(1000).default(100), accountIds: z.array(z.number().int()).optional() })
       .parse(await c.req.json().catch(() => ({})));
     const cfg = await getAiConfig();
-    if (!cfg.enabled || !cfg.apiKey) throw new ActionError(L('请先启用 AI 并保存 API Key', 'Enable AI and save an API key first'), 400);
+    if (!cfg.enabled || !channelUsable(cfg))
+      throw new ActionError(L('请先启用 AI 并配置好默认模型的渠道', 'Enable AI and finish setting up the default model channel first'), 400);
     const confirmed = c.req.header('X-DaMail-AI-Budget') === 'confirm';
     await checkAiBudget(confirmed);
     return c.json(await backfillInsights(limit, accountIds, confirmed));
@@ -313,7 +317,13 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       enabled: s.analysisEnabled,
       accountIds: s.accountIds,
       // 分析用的是默认模型，页面上显示并提示去哪里改
-      ai: { enabled: s.enabled, hasApiKey: Boolean(def?.apiKey), model: s.model, channelName: def?.name ?? null },
+      ai: {
+        enabled: s.enabled,
+        channelReady: channelUsable(await getAiConfig()),
+        hasApiKey: Boolean(def?.apiKey),
+        model: s.model,
+        channelName: def?.name ?? null,
+      },
       ...(await analysisStatus()),
     });
   })
