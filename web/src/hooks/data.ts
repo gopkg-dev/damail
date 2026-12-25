@@ -134,7 +134,8 @@ export function useLiveEvents(userId: number) {
       es.addEventListener('account.status', () => schedule('accounts', 'folders'));
       es.addEventListener('followups.updated', () => schedule('threads', 'thread', 'stats'));
       es.addEventListener('drafts.updated', (e) => {
-        schedule('drafts', 'draft', 'stats');
+        // 退订邮件发出、失败或撤销后，订阅页的状态跟着变
+        schedule('drafts', 'draft', 'stats', 'subscriptions');
         // 写信组件据此提示「已发送 / 发送失败」
         window.dispatchEvent(new CustomEvent('damail:draft', { detail: JSON.parse((e as MessageEvent).data) }));
       });
