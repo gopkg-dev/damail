@@ -645,20 +645,43 @@ async function classifyWithAnthropic(c: AiConfig, content: string, purpose: AiPu
   });
 }
 
+/** 不接受思考强度参数的「接口地址 + 模型」，进程内记住，之后不再带 */
+const noEffort = new Set<string>();
+
+/**
+ * 带上思考强度请求。兼容接口和不思考的模型可能因为不认识这个参数返回 400 / 422：去掉再发一次，
+ * 成功了才说明问题出在这个参数上；仍然失败就按第二次的错误处理
+ */
+async function withEffort<T>(c: AiConfig, create: (effort: Effort | null) => Promise<T>): Promise<T> {
+  const key = `${c.provider}|${c.baseUrl}|${c.model}`;
+  if (noEffort.has(key)) return create(null);
+  try {
+    return await create(c.effort);
+  } catch (err) {
+    if (!(err instanceof OpenAI.APIError) || (err.status !== 400 && err.status !== 422)) throw err;
+    const res = await create(null);
+    noEffort.add(key);
+    return res;
+  }
+}
+
 /** OpenAI 兼容接口（DeepSeek、通义千问、Kimi、本地 Ollama 等）：用 JSON 模式输出，再用同一个 schema 校验 */
 async function chatCompletions(c: AiConfig, system: string, user: string, json: boolean, purpose: AiPurpose): Promise<string> {
   return trackAi(c, purpose, async (usage, maxRetries) => {
     const client = openaiClient(c, { session: purpose, maxRetries });
     let res: OpenAI.Chat.Completions.ChatCompletion;
     try {
-      res = await client.chat.completions.create({
-        model: c.model,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-        ...(json ? { response_format: { type: 'json_object' as const } } : {}),
-      });
+      res = await withEffort(c, (effort) =>
+        client.chat.completions.create({
+          model: c.model,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+          ...(json ? { response_format: { type: 'json_object' as const } } : {}),
+          ...(effort ? { reasoning_effort: effort } : {}),
+        }),
+      );
     } catch (err) {
       mapOpenAIError(err);
     }
@@ -675,21 +698,24 @@ async function openaiResponses(c: AiConfig, system: string, user: string, json: 
     const client = openaiClient(c, { session: purpose, maxRetries });
     let res: OpenAI.Responses.Response;
     try {
-      res = await client.responses.create({
-        model: c.model,
-        // JSON 模式要求「输入消息」里出现 json 字样，instructions 不算；
-        // 所以 JSON 模式把系统提示词（里面写了输出 JSON）作为 developer 消息放进 input
-        ...(json
-          ? {
-              input: [
-                { type: 'message' as const, role: 'developer' as const, content: system },
-                { type: 'message' as const, role: 'user' as const, content: user },
-              ],
-              text: { format: { type: 'json_object' as const } },
-            }
-          : { instructions: system, input: user }),
-        store: false,
-      });
+      res = await withEffort(c, (effort) =>
+        client.responses.create({
+          model: c.model,
+          // JSON 模式要求「输入消息」里出现 json 字样，instructions 不算；
+          // 所以 JSON 模式把系统提示词（里面写了输出 JSON）作为 developer 消息放进 input
+          ...(json
+            ? {
+                input: [
+                  { type: 'message' as const, role: 'developer' as const, content: system },
+                  { type: 'message' as const, role: 'user' as const, content: user },
+                ],
+                text: { format: { type: 'json_object' as const } },
+              }
+            : { instructions: system, input: user }),
+          ...(effort ? { reasoning: { effort } } : {}),
+          store: false,
+        }),
+      );
     } catch (err) {
       mapOpenAIError(err);
     }
@@ -850,7 +876,7 @@ export async function generateJson<T>(
   if (!c.enabled) throw new AiError(t().ai.errors.disabled);
   if (c.provider !== 'anthropic') {
     const raw = await openaiText(
-      c,
+      { ...c, effort: opts.effort ?? c.effort },
       `${system}\n\n${L('只输出一个 JSON 对象，不要其他文字，格式：', 'Output only one JSON object and nothing else, in this format:')}\n${opts.shape}`,
       user,
       true,
