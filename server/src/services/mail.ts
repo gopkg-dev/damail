@@ -2,7 +2,9 @@ import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { findAttachmentPart } from '../lib/mime-part.js';
 import { accounts, drafts, folders, messageInsights, messages, threadAliases, type Message, type MessageInsight } from '../db/schema.js';
+import { isCaseless, shortTermGrams } from '../lib/cjk-grams.js';
 import { escapeLike, parseSearchQuery } from '../lib/search-query.js';
+import { gramsReady } from './message-grams.js';
 import { isIgnoredSql } from './contacts.js';
 import { dueFollowUpCount, findWaiting, followUpsFor, type WaitingInfo } from './followups.js';
 import { parseRaw, readRaw } from './ingest.js';
@@ -43,6 +45,23 @@ const FOLDER_ALIASES: Record<string, string> = {
 };
 
 const like = (v: string) => `%${escapeLike(v)}%`;
+
+/** 正文等全文里包含 t。不分大小写；没有大小写之分的词用 LIKE，省去把每封正文转成小写 */
+const textHas = (t: string) => sql`${messages.searchText} ${isCaseless(t) ? sql`LIKE` : sql`ILIKE`} ${like(t)}`;
+
+/** 一两个字的中日韩词走短词索引，返回查出邮件 ID 的子查询；用不上时返回 null */
+function shortTermIds(t: string) {
+  const short = gramsReady() ? shortTermGrams(t) : null;
+  return short && { exact: short.exact, ids: sql`SELECT g.message_id FROM message_grams g WHERE g.grams @> ${sql.param(short.grams)}::int4[]` };
+}
+
+/** 邮件包含关键词 t，结果和 textHas 相同 */
+function hasTerm(t: string): SQL {
+  const short = shortTermIds(t);
+  if (!short) return textHas(t);
+  const hit = sql`${messages.id} IN (${short.ids})`;
+  return short.exact ? hit : sql`(${hit} AND ${textHas(t)})`;
+}
 
 function isInbox() {
   return sql`(${folders.specialUse} = '\\Inbox' OR upper(${folders.path}) = 'INBOX')`;
@@ -92,8 +111,8 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   if (view === 'risky') conds.push(riskCond('risky'));
   if (q.risk) conds.push(q.risk.negate ? sql`NOT coalesce(${riskCond(q.risk.level)}, false)` : riskCond(q.risk.level));
 
-  for (const t of q.terms) conds.push(sql`${messages.searchText} ILIKE ${like(t)}`);
-  for (const t of q.excludes) conds.push(sql`${messages.searchText} NOT ILIKE ${like(t)}`);
+  for (const t of q.terms) conds.push(hasTerm(t));
+  for (const t of q.excludes) conds.push(sql`NOT ${textHas(t)}`);
   for (const v of q.from) conds.push(sql`(${messages.fromAddress} ILIKE ${like(v)} OR ${messages.fromName} ILIKE ${like(v)})`);
   for (const v of q.to) conds.push(sql`(${messages.to}::text ILIKE ${like(v)} OR ${messages.cc}::text ILIKE ${like(v)})`);
   for (const v of q.subject) conds.push(sql`${messages.subject} ILIKE ${like(v)}`);
@@ -196,11 +215,13 @@ export async function listThreads(opts: ListOptions & { group?: 'thread' | 'mess
   // 匹配少的关键词走全文索引，找出全部匹配再分组；匹配多的（常见词）和其他列表一样从新到旧分批取，
   // 不用给几万封匹配邮件全部分组。两种取法结果相同
   const byKeyword = parseSearchQuery(opts.q).terms.length > 0;
-  const rows = await runSearch(Boolean(opts.q), async (conn) =>
-    byKeyword && !(await matchesAtLeast(conn, conds, DENSE_MATCHES))
-      ? groupThreads(conn, opts, conds, { cursor, limit: limit + 1 })
-      : recentThreads(conn, opts, conds, cursor, limit + 1),
-  );
+  const rows = await runSearch(Boolean(opts.q), async (conn) => {
+    const ids = byKeyword ? await matchingIds(conn, conds, DENSE_MATCHES) : null;
+    // 不到上限说明已经是全部匹配，直接用这些邮件分组，不必按原条件再查一遍
+    return ids && ids.length < DENSE_MATCHES
+      ? groupThreads(conn, opts, [sql`${messages.id} = ANY(${sql.param(ids)}::bigint[])`], { cursor, limit: limit + 1 })
+      : recentThreads(conn, opts, conds, cursor, limit + 1);
+  });
 
   const page = rows.slice(0, limit);
   if (!page.length) return { items: [], nextCursor: null };
@@ -223,12 +244,10 @@ const matchedFrom = sql`FROM ${messages}
 
 const DENSE_MATCHES = 2000;
 
-/** 匹配的邮件是否至少有 n 封；数到 n 就停 */
-async function matchesAtLeast(conn: Conn, conds: SQL[], n: number) {
-  const { rows } = await conn.execute<{ n: number }>(sql`
-    SELECT count(*)::int AS n FROM (SELECT 1 ${matchedFrom} ${whereSql(conds)} LIMIT ${n}) probe
-  `);
-  return rows[0]!.n >= n;
+/** 匹配的邮件 ID，找到 max 封就停 */
+async function matchingIds(conn: Conn, conds: SQL[], max: number) {
+  const { rows } = await conn.execute<{ id: string }>(sql`SELECT ${messages.id} AS id ${matchedFrom} ${whereSql(conds)} LIMIT ${max}`);
+  return rows.map((r) => r.id);
 }
 
 /**
@@ -1065,6 +1084,21 @@ async function loadContacts(scope: Scope): Promise<ContactEntry[]> {
   return res.rows;
 }
 
+/** 全文或 AI 摘要包含任意一个词的邮件 */
+function candidateIds(terms: string[]) {
+  const branches: SQL[] = [];
+  const texts: SQL[] = [];
+  for (const t of terms) {
+    const short = shortTermIds(t);
+    if (short?.exact) branches.push(short.ids);
+    else if (short) branches.push(sql`SELECT ${messages.id} FROM ${messages} WHERE ${hasTerm(t)}`);
+    else texts.push(textHas(t));
+  }
+  if (texts.length) branches.push(sql`SELECT ${messages.id} FROM ${messages} WHERE ${sql.join(texts, sql` OR `)}`);
+  branches.push(sql`SELECT i.message_id FROM message_insights i WHERE ${sql.join(terms.map((t) => sql`i.summary ILIKE ${like(t)}`), sql` OR `)}`);
+  return sql.join(branches, sql` UNION `);
+}
+
 /**
  * 语义搜索的候选召回：先套用搜索语法里的过滤条件，再按命中的关键词组数打分。
  * groups 里每组是同义词（任一命中即算这一组命中），至少命中一组才算候选。
@@ -1076,12 +1110,13 @@ export async function searchCandidates(scope: Scope, q: string, groups: string[]
     .map(
       (g) =>
         sql`(CASE WHEN ${sql.join(
-          g.map((t) => sql`(${messages.searchText} ILIKE ${like(t)} OR coalesce(${messageInsights.summary}, '') ILIKE ${like(t)})`),
+          g.map((t) => sql`(${textHas(t)} OR coalesce(${messageInsights.summary}, '') ILIKE ${like(t)})`),
           sql` OR `,
         )} THEN 1 ELSE 0 END)`,
     );
   const score = groupHits.length ? sql.join(groupHits, sql` + `) : sql`0::int`;
-  if (groupHits.length) conds.push(sql`(${score}) > 0`);
+  // 打分的 CASE 用不上索引：先用能走索引的查询找出命中任意一个词的邮件，只给这些打分
+  if (groupHits.length) conds.push(sql`${messages.id} IN (${candidateIds(groups.flat())})`);
 
   const rows = await runSearch(true, (conn) => conn
     .select({

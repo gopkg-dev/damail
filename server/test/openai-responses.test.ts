@@ -523,3 +523,52 @@ describe('OpenAI Responses API non-streaming helpers', () => {
     assert.equal(calls[3]!.url, `${BASE_URL}/models`);
   });
 });
+
+describe('后台调用的思考强度', () => {
+  const Schema = z.object({ ok: z.boolean() });
+  const base = { enabled: true, channelId: 'resp', channelName: 'x', baseUrl: BASE_URL, apiKey: 'k', headers: {}, analysisEnabled: true, accountIds: null, price: null, concurrency: null };
+  const chatReply = () => Response.json({ id: 'c', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"ok":true}' } }] });
+  const responsesReply = () =>
+    Response.json({ id: 'r', object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"ok":true}', annotations: [] }] }] });
+  const badRequest = (message: string, status = 400) => Response.json({ error: { message } }, { status });
+  const call = (provider: 'openai' | 'openai-responses', model: string, effort?: 'low') =>
+    aiMod.generateJson('s', 'u', Schema, { purpose: 'search', shape: '{}', effort, config: { ...base, provider, model, effort: 'high' } });
+  const effortOf = (b: Record<string, unknown>) => b.reasoning_effort ?? (b.reasoning as { effort?: string } | undefined)?.effort;
+  const capture = (reply: (body: Record<string, unknown>) => Response) => {
+    const sent: unknown[] = [];
+    stubFetch((_url, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sent.push(effortOf(body));
+      return reply(body);
+    });
+    return sent;
+  };
+
+  for (const provider of ['openai', 'openai-responses'] as const) {
+    const ok = provider === 'openai' ? chatReply : responsesReply;
+
+    test(`${provider}：发送本次指定的强度，没指定时用设置里的`, async () => {
+      const sent = capture(ok);
+      await call(provider, 'thinker', 'low');
+      await call(provider, 'thinker');
+      assert.deepEqual(sent, ['low', 'high']);
+    });
+
+    test(`${provider}：接口不认这个参数时去掉重发，之后同一模型不再带`, async () => {
+      const sent = capture((b) => (effortOf(b) ? badRequest('Unsupported parameter') : ok()));
+      await call(provider, 'plain', 'low');
+      await call(provider, 'plain', 'low');
+      assert.deepEqual(sent, ['low', undefined, undefined]);
+    });
+
+    test(`${provider}：其他原因的 400 照常报错，不记成不支持；401 不重发`, async () => {
+      const sent = capture(() => badRequest('context too long'));
+      await assert.rejects(call(provider, 'other', 'low'), /context too long/);
+      await assert.rejects(call(provider, 'other', 'low'), /context too long/);
+      assert.deepEqual(sent, ['low', undefined, 'low', undefined]);
+      const denied = capture(() => badRequest('bad key', 401));
+      await assert.rejects(call(provider, 'other', 'low'), /bad key/);
+      assert.deepEqual(denied, ['low']);
+    });
+  }
+});

@@ -15,6 +15,7 @@ import { parseListHeaders } from '../lib/list-headers.js';
 import { stripNul } from '../lib/strip-nul.js';
 import { ActionError } from './actions.js';
 import { enqueueMany, wakeJobs } from './jobs.js';
+import { saveGrams } from './message-grams.js';
 import { markRawInUse } from './raw-gc.js';
 import { restoreRemoved } from './removed-messages.js';
 import { L } from '../i18n/index.js';
@@ -132,22 +133,27 @@ export async function restoreMessageContent(message: Message, source: Buffer): P
     attachments.map((a) => a.filename).join(' '),
     text,
   ].filter(Boolean).join('\n').slice(0, 30000);
-  const [updated] = await db
-    .update(messages)
-    .set(stripNul({
-      textBody: text,
-      htmlBody: html,
-      snippet: collapse(text ?? '').slice(0, 200),
-      attachments,
-      hasAttachments: attachments.some((a) => !a.inline),
-      searchText,
-      rawPath,
-      size: source.length,
-      truncated: false,
-      listInfo: withBodyUnsubscribe(parseListHeaders(source), { subject: message.subject, inReplyTo: message.inReplyTo, htmlBody: html, textBody: text }),
-    }))
-    .where(and(eq(messages.id, message.id), eq(messages.folderId, message.folderId), eq(messages.uid, message.uid)))
-    .returning();
+  const values = stripNul({
+    textBody: text,
+    htmlBody: html,
+    snippet: collapse(text ?? '').slice(0, 200),
+    attachments,
+    hasAttachments: attachments.some((a) => !a.inline),
+    searchText,
+    rawPath,
+    size: source.length,
+    truncated: false,
+    listInfo: withBodyUnsubscribe(parseListHeaders(source), { subject: message.subject, inReplyTo: message.inReplyTo, htmlBody: html, textBody: text }),
+  });
+  const updated = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(messages)
+      .set(values)
+      .where(and(eq(messages.id, message.id), eq(messages.folderId, message.folderId), eq(messages.uid, message.uid)))
+      .returning();
+    if (row) await saveGrams(tx, [row]);
+    return row;
+  });
   if (!updated) throw new ActionError(L('邮件已移动或删除，请刷新后重试', 'The message was moved or deleted; refresh and retry'), 404);
   return updated;
 }
@@ -411,6 +417,7 @@ async function insertOne(tx: Tx, p: Prepared, newThreadId: () => string) {
     })
     // xmax = 0 说明这一行是新插入的，而不是冲突后更新的
     .returning({ id: messages.id, inserted: sql<boolean>`(xmax = 0)` });
+  if (row!.inserted) await saveGrams(tx, [{ id: row!.id, searchText: values.searchText }]);
   if (p.removed && row!.inserted) await restoreRemoved(tx, p.removed);
   return ingested(p, threadId, row!);
 }
@@ -461,6 +468,7 @@ async function insertMany(tx: Tx, batch: Prepared[], opts: BatchOptions): Promis
   if (inserted.length < batch.length) throw new NeedsPerRow();
   for (const p of batch) if (p.removed) await restoreRemoved(tx, p.removed);
   const ids = new Map(inserted.map((r) => [key(r), r.id]));
+  await saveGrams(tx, batch.map((p) => ({ id: ids.get(key(p.input))!, searchText: p.values.searchText })));
   const rows = batch.map((p, i) => ingested(p, threadIds[i]!, { id: ids.get(key(p.input))!, inserted: true }));
   await enqueueArrivals(tx, rows, opts);
   return rows;
