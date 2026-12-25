@@ -12,6 +12,7 @@ import { sha256 } from '../lib/crypto.js';
 import { isMessageDataError } from '../lib/db-errors.js';
 import { withBodyUnsubscribe } from '../lib/body-unsubscribe.js';
 import { parseListHeaders } from '../lib/list-headers.js';
+import { mailDate } from '../lib/mail-date.js';
 import { stripNul } from '../lib/strip-nul.js';
 import { ActionError } from './actions.js';
 import { enqueueMany, wakeJobs } from './jobs.js';
@@ -330,7 +331,11 @@ async function prepare(input: IncomingMessage) {
   const refs = stripNul(normalizeRefs(parsed?.references));
   if (inReplyTo && !refs.includes(inReplyTo)) refs.push(inReplyTo);
 
-  const date = parsed?.date ?? (input.internalDate ? new Date(input.internalDate) : new Date());
+  let date = mailDate(parsed, input.internalDate);
+  if (!date) {
+    console.warn(`[ingest] 邮件没有可用的日期，先记为当前时间 account=${input.accountId} uid=${input.uid}`);
+    date = new Date();
+  }
   const snippet = collapse(text ?? '').slice(0, 200);
   const searchText = [
     subject,
