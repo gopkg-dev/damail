@@ -81,6 +81,7 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
     view === 'important' ||
     Boolean(q.risk) ||
     q.priority.length > 0 ||
+    q.notPriority.length > 0 ||
     q.needsReply !== undefined ||
     q.hasCode !== undefined;
   const mode = needsRiskSql ? await securityMode() : null;
@@ -94,35 +95,44 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
 
   for (const t of q.terms) conds.push(sql`${messages.searchText} ILIKE ${like(t)}`);
   for (const t of q.excludes) conds.push(sql`${messages.searchText} NOT ILIKE ${like(t)}`);
-  for (const v of q.from) conds.push(sql`(${messages.fromAddress} ILIKE ${like(v)} OR ${messages.fromName} ILIKE ${like(v)})`);
-  for (const v of q.to) conds.push(sql`(${messages.to}::text ILIKE ${like(v)} OR ${messages.cc}::text ILIKE ${like(v)})`);
-  for (const v of q.subject) conds.push(sql`${messages.subject} ILIKE ${like(v)}`);
-  for (const v of q.account) {
-    conds.push(
+  // 排除条件：没有发件人、没有 AI 分析的邮件比较结果是 NULL，要算「不符合」而留下来
+  const matchAll = (cond: (v: string) => SQL, include: string[], exclude: string[]) => {
+    for (const v of include) conds.push(cond(v));
+    for (const v of exclude) conds.push(sql`NOT coalesce(${cond(v)}, false)`);
+  };
+  matchAll((v) => sql`(${messages.fromAddress} ILIKE ${like(v)} OR ${messages.fromName} ILIKE ${like(v)})`, q.from, q.notFrom);
+  matchAll((v) => sql`(${messages.to}::text ILIKE ${like(v)} OR ${messages.cc}::text ILIKE ${like(v)})`, q.to, q.notTo);
+  matchAll((v) => sql`(${messages.subject} ILIKE ${like(v)})`, q.subject, q.notSubject);
+  matchAll(
+    (v) =>
       sql`(${accounts.email} ILIKE ${like(v)} OR ${accounts.name} ILIKE ${like(v)} OR ${accounts.provider} = ${v.toLowerCase()} OR ${accounts.id}::text = ${v})`,
-    );
-  }
-  for (const v of q.folder) {
+    q.account,
+    q.notAccount,
+  );
+  const inFolder = (v: string) => {
     const special = FOLDER_ALIASES[v.toLowerCase()];
-    if (special === '\\Inbox') conds.push(isInbox());
-    else if (special === '\\Archive') conds.push(isArchivedSql());
-    else if (special) conds.push(sql`${folders.specialUse} = ${special}`);
-    else conds.push(sql`(${folders.path} ILIKE ${like(v)} OR ${folders.name} ILIKE ${like(v)})`);
-  }
+    if (special === '\\Inbox') return isInbox();
+    if (special === '\\Archive') return isArchivedSql();
+    if (special) return sql`(${folders.specialUse} = ${special})`;
+    return sql`(${folders.path} ILIKE ${like(v)} OR ${folders.name} ILIKE ${like(v)})`;
+  };
+  matchAll(inFolder, q.folder, q.notFolder);
   if (q.isUnread !== undefined) conds.push(eq(messages.seen, !q.isUnread));
   if (q.isStarred !== undefined) conds.push(eq(messages.flagged, q.isStarred));
   if (q.isAnswered !== undefined) conds.push(eq(messages.answered, q.isAnswered));
   if (q.hasAttachment !== undefined) conds.push(eq(messages.hasAttachments, q.hasAttachment));
   if (q.category.length) conds.push(inArray(messageInsights.category, q.category));
-  if (q.priority.length) {
+  if (q.notCategory.length) conds.push(sql`NOT coalesce(${inArray(messageInsights.category, q.notCategory)}, false)`);
+  if (q.priority.length || q.notPriority.length) {
     const effectivePriority = sql`(CASE WHEN ${messageInsights.priority} = 'high' AND ${isDangerousSql()} THEN 'normal' ELSE ${messageInsights.priority} END)`;
-    conds.push(sql`${effectivePriority} IN (${sql.join(q.priority.map((p) => sql`${p}`), sql`, `)})`);
+    const priorityIn = (list: string[]) => sql`${effectivePriority} IN (${sql.join(list.map((p) => sql`${p}`), sql`, `)})`;
+    if (q.priority.length) conds.push(priorityIn(q.priority));
+    if (q.notPriority.length) conds.push(sql`NOT coalesce(${priorityIn(q.notPriority)}, false)`);
   }
   // 标签按名字匹配（任意一种语言的名称，不区分大小写）；多个 label: 表示都要有
   const hasLabel = (name: string) =>
     sql`EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ${messages.id} AND NOT ml.removed AND EXISTS (SELECT 1 FROM jsonb_each(l.i18n) e WHERE lower(e.value->>'name') = lower(${name})))`;
-  for (const v of q.label) conds.push(hasLabel(v));
-  for (const v of q.notLabel) conds.push(sql`NOT ${hasLabel(v)}`);
+  matchAll(hasLabel, q.label, q.notLabel);
   if (q.needsReply !== undefined)
     conds.push(
       sql`(coalesce(${messageInsights.needsReply}, false) AND ${messageInsights.replyDismissedAt} IS NULL AND NOT ${isDangerousSql()}) = ${q.needsReply}`,
@@ -132,6 +142,8 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   }
   if (q.after) conds.push(sql`${messages.date} >= ${q.after.toISOString()}`);
   if (q.before) conds.push(sql`${messages.date} < ${q.before.toISOString()}`);
+  if (q.notAfter) conds.push(sql`${messages.date} < ${q.notAfter.toISOString()}`);
+  if (q.notBefore) conds.push(sql`${messages.date} >= ${q.notBefore.toISOString()}`);
   return conds;
 }
 
