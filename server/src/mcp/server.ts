@@ -9,7 +9,8 @@ import { actorOf, requireAuth, type AppEnv, type AuthContext } from '../auth/ind
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { channels, type Draft } from '../db/schema.js';
-import { CATEGORIES } from '../services/ai.js';
+import { channelUsable } from '../lib/ai-channel.js';
+import { CATEGORIES, getAiConfig } from '../services/ai.js';
 import { AiBudgetExceeded } from '../services/ai-budget.js';
 import { addIgnored, listContacts, listIgnored, removeIgnored } from '../services/contacts.js';
 import {
@@ -26,6 +27,7 @@ import {
 import { errorMessage } from '../lib/db-errors.js';
 import { audit, auditToolCall } from '../lib/audit.js';
 import { MAX_QUERY_CONDITIONS, MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
+import { truncateCodePoints } from '../lib/strip-nul.js';
 import { moveMessages, setFlags, setReplyDismissed } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { listSubscriptions, unsubscribe } from '../services/subscriptions.js';
@@ -56,11 +58,16 @@ import {
 import { getReport, latestReport, listReports } from '../services/reports.js';
 import { semanticSearch } from '../services/semantic.js';
 import { translateMessage } from '../services/translate.js';
+import { waitForEmail } from '../services/wait-for-email.js';
 import { challenge403, resourceMetadataUrl } from '../oauth/resource.js';
 import { INTERNAL_TOOL_SCOPES, OAUTH_SCOPES, OAUTH_TOOL_SCOPES, type OAuthScope } from '../oauth/scopes.js';
 import { currentLocale, L, withLocale, type Locale } from '../i18n/index.js';
 
+declare const __DAMAIL_BUILD__: { version: string; commit: string | null };
+const build = typeof __DAMAIL_BUILD__ === 'undefined' ? { version: 'dev', commit: null } : __DAMAIL_BUILD__;
+
 const MAX_BODY_CHARS = 20_000;
+const MAX_SEARCH_RESULTS = 50;
 
 const baseInstructions = () =>
   L(`DaMail 聚合了用户的多个邮箱（QQ、163、Gmail、iCloud、企业邮等）。
@@ -137,6 +144,8 @@ function draftForAgent(d: Draft, withText = false) {
     error: d.error,
     sendAt: d.sendAt,
     sentAt: d.sentAt,
+    // 不叫 sentMessageId：list_waiting 的同名字段是邮件的数字 ID
+    ...(d.sentMessageId ? { rfcMessageId: d.sentMessageId } : {}),
     ...(withText ? { finalText: composeText(d) } : {}),
   };
 }
@@ -169,6 +178,44 @@ function error(message: string) {
   return { content: [{ type: 'text' as const, text: message }], isError: true };
 }
 
+const SEARCH_FIELDS = [
+  'id', 'threadId', 'account', 'accountId', 'folder', 'subject', 'from', 'date', 'snippet', 'seen', 'flagged', 'hasAttachments', 'category', 'priority', 'summary',
+] as const;
+const SEARCH_TEXT_CHARS = 2_000;
+
+function visibleAttachments(attachments: MessageDetail['attachments']) {
+  return attachments.filter((a) => !a.inline).map(({ index, filename, contentType, size }) => ({ index, filename, contentType, size }));
+}
+
+function searchItemForAgent(m: Awaited<ReturnType<typeof searchMessages>>['items'][number], fields?: (typeof SEARCH_FIELDS)[number][]) {
+  const summary = {
+    id: m.id,
+    threadId: m.threadId,
+    account: m.accountEmail,
+    ...(fields ? { accountId: m.accountId } : {}),
+    folder: m.folder,
+    subject: m.subject,
+    from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
+    date: m.date,
+    snippet: m.snippet,
+    seen: m.seen,
+    flagged: m.flagged,
+    hasAttachments: m.hasAttachments,
+    ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
+  };
+  const text = m.text == null ? m.text : truncateCodePoints(m.text, SEARCH_TEXT_CHARS);
+  return {
+    ...(fields ? Object.fromEntries(fields.map((key) => [key, summary[key]])) : summary),
+    // 精简摘要时仍保留操作所需的邮件 ID、合并来源和风险提示。
+    id: m.id,
+    ...(m.copies?.length ? { accountId: m.accountId, folder: m.folder, copies: m.copies } : {}),
+    ...(m.risk ? { risk: m.risk } : {}),
+    ...(m.attachments ? { attachments: visibleAttachments(m.attachments) } : {}),
+    ...(m.text !== undefined ? { text: text ?? null } : {}),
+    ...(m.truncated !== undefined ? { truncated: m.truncated || text !== m.text } : {}),
+  };
+}
+
 function forAgent(m: MessageDetail, includeHtml = false) {
   const text = m.text ?? '';
   return {
@@ -185,7 +232,7 @@ function forAgent(m: MessageDetail, includeHtml = false) {
     seen: m.seen,
     flagged: m.flagged,
     answered: m.answered,
-    attachments: m.attachments.filter((a) => !a.inline).map(({ index, filename, contentType, size }) => ({ index, filename, contentType, size })),
+    attachments: visibleAttachments(m.attachments),
     body: text.length > MAX_BODY_CHARS ? L(`${text.slice(0, MAX_BODY_CHARS)}\n…[正文过长已截断]`, `${text.slice(0, MAX_BODY_CHARS)}\n…[body truncated]`) : text,
     ...(m.insight ? { insight: { ...m.insight, model: undefined, createdAt: undefined } } : {}),
     ...(m.security && m.security.verdict !== 'safe' ? { security: { verdict: m.security.verdict, signals: m.security.signals } } : {}),
@@ -260,6 +307,8 @@ function insufficientScope(need: OAuthScope | string, oauth: boolean): ToolResul
  * - 每次调用都按当前凭证的权限再校验一次，不依赖“没注册就看不到”
  */
 function guardTools(server: McpServer, auth: AuthContext) {
+  // 每次请求独立注册。只记录通过本次凭证校验的工具，避免把 OAuth 逐步授权的完整清单当作已授权。
+  const authorizedTools: string[] = [];
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
   (server as unknown as { registerTool: (name: string, cfg: Record<string, unknown>, cb: (...args: unknown[]) => unknown) => unknown }).registerTool = (
     name: string,
@@ -294,22 +343,70 @@ function guardTools(server: McpServer, auth: AuthContext) {
       const need = OAUTH_TOOL_SCOPES[name];
       if (!need) return undefined;
       const granted = () => Boolean(auth.oauth?.scopes.includes(need)) && auth.scopes.includes(internal);
+      if (granted()) authorizedTools.push(name);
       const meta = { ...(cfg._meta as Record<string, unknown> | undefined), securitySchemes: [{ type: 'oauth2', scopes: [need] }] };
       return register(name, { ...cfg, _meta: meta }, audited(granted, () => insufficientScope(need, true)));
     }
     const allowed = () => auth.scopes.includes(internal);
+    if (allowed()) authorizedTools.push(name);
     return register(name, cfg, audited(allowed, () => insufficientScope(internal, false)));
   };
+  return authorizedTools;
 }
 
-export function createMcpServer(auth: AuthContext) {
+export function createMcpServer(auth: AuthContext, requestSignal?: AbortSignal) {
   const oauth = auth.kind === 'oauth';
   // 决定注册哪些工具；真正能否调用由 guardTools 按 auth.scopes 判断
   const visible = oauth ? OAUTH_VISIBLE : auth.scopes;
-  const server = new McpServer({ name: 'damail', version: '0.1.0' }, { instructions: instructionsFor(visible, oauth) });
-  guardTools(server, auth);
+  const server = new McpServer({ name: 'damail', version: build.version }, { instructions: instructionsFor(visible, oauth) });
+  const authorizedTools = guardTools(server, auth);
   const scope = auth.scope;
   const readOnly = { readOnlyHint: true, openWorldHint: false };
+
+  server.registerTool(
+    'get_capabilities',
+    {
+      title: L('查看服务能力', 'Get server capabilities'),
+      description: L('查看运行版本、当前凭证实际获授权的工具、可见邮箱同步状态、AI 配置状态和调用限额。', 'Read the running build, tools authorized for this credential, visible mailbox sync status, AI readiness and limits.'),
+      annotations: readOnly,
+    },
+    async () => {
+      // 只读状态列，不统计邮件，也不返回地址、连接错误原文或模型配置。
+      const [accounts, ai] = await Promise.all([
+        db.query.accounts.findMany({
+          columns: { id: true, enabled: true, status: true, lastSyncAt: true },
+          where: (a, { inArray }) => (scope.accountIds ? inArray(a.id, scope.accountIds) : undefined),
+          orderBy: (a, { asc }) => [asc(a.id)],
+        }),
+        getAiConfig(),
+      ]);
+      const result = {
+        version: build.version,
+        commit: build.commit,
+        uptimeSeconds: Math.floor(process.uptime()),
+        authKind: auth.kind,
+        scopes: auth.oauth?.scopes ?? auth.scopes,
+        authorizedTools,
+        features: { aiEnabled: ai.enabled, semanticSearchConfigured: ai.enabled && !!ai.model && channelUsable(ai) },
+        sync: {
+          enabled: config.syncEnabled,
+          accounts: accounts.map(({ id, enabled, status, lastSyncAt }) => ({ id, enabled, status, lastSyncAt: lastSyncAt?.toISOString() ?? null })),
+        },
+        limits: {
+          sendDelaySec: config.sendDelaySec,
+          sendLimitPerHour: oauth ? config.mcpOAuth.sendLimitPerHour : null,
+          maxSearchResults: MAX_SEARCH_RESULTS,
+          maxQueryLength: MAX_QUERY_LENGTH,
+          maxQueryConditions: MAX_QUERY_CONDITIONS,
+          searchTimeoutMs: config.searchTimeoutMs,
+          maxBodyChars: MAX_BODY_CHARS,
+          maxAttachmentBytes: config.maxAttachmentBytes,
+          maxMcpRequestBytes: config.maxMcpRequestBytes,
+        },
+      };
+      return { ...json(result), structuredContent: result };
+    },
+  );
 
   server.registerTool(
     'list_accounts',
@@ -387,30 +484,19 @@ export function createMcpServer(auth: AuthContext) {
       inputSchema: {
         query: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional().describe(L('搜索语句，例如 "from:amazon is:unread after:2026-10-01 发票"', 'Search query, e.g. "from:amazon is:unread after:2026-10-01 invoice"')),
         account_id: z.number().int().optional().describe(L('只搜索某个账户', 'Only search this account')),
-        limit: z.number().int().min(1).max(50).optional().describe(L('返回条数，默认 20', 'Number of results, default 20')),
+        limit: z.number().int().min(1).max(MAX_SEARCH_RESULTS).optional().describe(L('返回条数，默认 20', 'Number of results, default 20')),
         cursor: z.string().max(200).optional().describe(L('翻页游标，来自上一次结果的 nextCursor', 'Pagination cursor from the previous result\'s nextCursor')),
+        dedupe: z.boolean().optional().describe(L('是否合并匹配的同一封邮件，默认 true；传 false 时每个副本单独返回', 'Group matching copies of the same message. Default true; pass false to return every copy separately')),
+        fields: z.array(z.enum(SEARCH_FIELDS)).min(1).max(SEARCH_FIELDS.length).optional().describe(L('仅返回指定的摘要字段，始终保留 id 和风险提示', 'Select summary fields. The id and any risk warning are always returned')),
+        include: z.array(z.enum(['attachments', 'text'])).max(2).optional().describe(L('另附本地缓存的附件信息或正文前 2000 字符，截断时用 get_email 查看', 'Also return cached attachment metadata or up to 2,000 characters of text. Use get_email when truncated')),
       },
       annotations: readOnly,
     },
-    async ({ query, account_id, limit, cursor }) =>
+    async ({ query, account_id, limit, cursor, dedupe, fields, include }) =>
       attempt(async () => {
-        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor, dedupe: true });
+        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor, dedupe: dedupe ?? true, include });
         return {
-          items: res.items.map((m) => ({
-            id: m.id,
-            threadId: m.threadId,
-            account: m.accountEmail,
-            folder: m.folder,
-            subject: m.subject,
-            from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
-            date: m.date,
-            snippet: m.snippet,
-            seen: m.seen,
-            flagged: m.flagged,
-            hasAttachments: m.hasAttachments,
-            ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
-            ...(m.copies?.length ? { copies: m.copies } : {}),
-          })),
+          items: res.items.map((m) => searchItemForAgent(m, fields)),
           nextCursor: res.nextCursor,
         };
       }),
@@ -474,6 +560,41 @@ export function createMcpServer(auth: AuthContext) {
         };
       }
       return json({ ...meta, note: L('该类型附件暂不支持直接读取内容（PDF/Office 解析将在后续版本提供）', 'Reading this attachment type is not supported yet (PDF/Office parsing is planned)') });
+    },
+  );
+
+  server.registerTool(
+    'wait_for_email',
+    {
+      title: L('等待收信', 'Wait for email'),
+      description: L(
+        '检查指定账户的收件箱，未匹配时等待同步。返回最新匹配的 message_id，正文用 get_email 读取。超时仅表示尚未看到匹配项，可沿用 after 重试。',
+        'Check one inbox and wait for sync if needed. Read the latest matching message_id with get_email. On timeout, no match has been observed yet. Retry with the same after timestamp.',
+      ),
+      inputSchema: {
+        account_id: z.number().int().positive().max(2147483647).describe(L('接收邮件的账户 ID', 'Receiving account ID')),
+        after: z.iso.datetime({ offset: true }).describe(L('邮件日期下限（含，精确到秒），带时区的 ISO 8601 时间', 'Inclusive lower bound on the message date, to the second, ISO 8601 with time zone')),
+        from: z.string().trim().min(1).max(320).optional().describe(L('完整发件地址，不区分大小写', 'Exact sender address, case insensitive')),
+        subject_contains: z.string().trim().min(1).max(500).optional().describe(L('主题包含的文字，不区分大小写', 'Case-insensitive literal substring of the subject')),
+        rfc_message_id: z.string().trim().min(1).max(1000).optional().describe(L('完整 Message-ID 头，可用 get_draft 的 rfcMessageId', 'Exact Message-ID header, e.g. rfcMessageId from get_draft')),
+        timeout_seconds: z.number().int().min(0).max(30).optional().describe(L('默认等待 20 秒，0 只查一次', 'Wait up to 20 seconds by default, 0 for a single check')),
+      },
+      outputSchema: {
+        matched: z.boolean(),
+        message_id: z.number().int().nullable(),
+        last_sync_at: z.string().nullable(),
+        waited_ms: z.number().int().nonnegative(),
+      },
+      annotations: readOnly,
+    },
+    async (args, extra) => {
+      try {
+        const signal = requestSignal ? AbortSignal.any([requestSignal, extra.signal]) : extra.signal;
+        const result = await waitForEmail(scope, args, signal);
+        return { ...json(result), structuredContent: result };
+      } catch (err) {
+        return error(errorMessage(err));
+      }
     },
   );
 
@@ -1191,7 +1312,7 @@ export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: tru
     // SDK 默认只收 4 MB
     maxRequestBodySize: config.maxMcpRequestBytes,
   });
-  const server = createMcpServer(auth);
+  const server = createMcpServer(auth, c.req.raw.signal);
   await server.connect(transport);
   // 取消消息只可能针对同一批里的调用（每个请求独立的 server）。SDK 取消后不再回复，整个请求会一直挂着、
   // 审计也写不出来，而工具照样会执行，所以忽略它，正常返回结果（协议允许忽略）
