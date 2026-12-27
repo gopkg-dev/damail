@@ -58,6 +58,23 @@ Call `get_capabilities` without arguments after an upgrade or a permission chang
 - Keys can only change drafts they created; approving or rejecting happens in the web app only
 - Model and notification channel settings contain secrets and can only be managed in the web app
 
+## Search results
+
+By default, `search_emails` returns a summary for every matching copy. To list invoices once, with just their subjects and attachment details, pass these arguments.
+
+```json
+{
+  "query": "subject:invoice has:attachment",
+  "dedupe": true,
+  "fields": ["subject"],
+  "include": ["attachments"]
+}
+```
+
+- `dedupe` groups matching copies across authorized folders and accounts before pagination. Copies share the same Message-ID, sender and subject. Separate replies stay separate. Each result includes the representative's `accountId` and `folder`, plus the other matching copies in `copies` (each with `id`, `accountId` and `folder`). Keep the same search options when passing `nextCursor` as `cursor`.
+- `fields` selects summary fields. Results always include `id` and any `risk` warning. Use `["id"]` for a compact list.
+- `include` can add `attachments` (metadata, excluding inline images), `text` (up to 2,000 characters), or both from the cached copy. If `truncated` is true, use `get_email` for more detail.
+
 ## Adding attachments to a draft
 
 Create the draft with `create_draft`, then call `add_attachment` once per file. Pass exactly one source:

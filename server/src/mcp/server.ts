@@ -27,6 +27,7 @@ import {
 import { errorMessage } from '../lib/db-errors.js';
 import { audit, auditToolCall } from '../lib/audit.js';
 import { MAX_QUERY_CONDITIONS, MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
+import { truncateCodePoints } from '../lib/strip-nul.js';
 import { moveMessages, setFlags, setReplyDismissed } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { listSubscriptions, unsubscribe } from '../services/subscriptions.js';
@@ -177,6 +178,44 @@ function error(message: string) {
   return { content: [{ type: 'text' as const, text: message }], isError: true };
 }
 
+const SEARCH_FIELDS = [
+  'id', 'threadId', 'account', 'accountId', 'folder', 'subject', 'from', 'date', 'snippet', 'seen', 'flagged', 'hasAttachments', 'category', 'priority', 'summary',
+] as const;
+const SEARCH_TEXT_CHARS = 2_000;
+
+function visibleAttachments(attachments: MessageDetail['attachments']) {
+  return attachments.filter((a) => !a.inline).map(({ index, filename, contentType, size }) => ({ index, filename, contentType, size }));
+}
+
+function searchItemForAgent(m: Awaited<ReturnType<typeof searchMessages>>['items'][number], fields?: (typeof SEARCH_FIELDS)[number][]) {
+  const summary = {
+    id: m.id,
+    threadId: m.threadId,
+    account: m.accountEmail,
+    ...(fields ? { accountId: m.accountId } : {}),
+    folder: m.folder,
+    subject: m.subject,
+    from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
+    date: m.date,
+    snippet: m.snippet,
+    seen: m.seen,
+    flagged: m.flagged,
+    hasAttachments: m.hasAttachments,
+    ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
+  };
+  const text = m.text == null ? m.text : truncateCodePoints(m.text, SEARCH_TEXT_CHARS);
+  return {
+    ...(fields ? Object.fromEntries(fields.map((key) => [key, summary[key]])) : summary),
+    // 精简摘要时仍保留操作所需的邮件 ID、合并来源和风险提示。
+    id: m.id,
+    ...(m.copies ? { accountId: m.accountId, folder: m.folder, copies: m.copies } : {}),
+    ...(m.risk ? { risk: m.risk } : {}),
+    ...(m.attachments ? { attachments: visibleAttachments(m.attachments) } : {}),
+    ...(m.text !== undefined ? { text: text ?? null } : {}),
+    ...(m.truncated !== undefined ? { truncated: m.truncated || text !== m.text } : {}),
+  };
+}
+
 function forAgent(m: MessageDetail, includeHtml = false) {
   const text = m.text ?? '';
   return {
@@ -193,7 +232,7 @@ function forAgent(m: MessageDetail, includeHtml = false) {
     seen: m.seen,
     flagged: m.flagged,
     answered: m.answered,
-    attachments: m.attachments.filter((a) => !a.inline).map(({ index, filename, contentType, size }) => ({ index, filename, contentType, size })),
+    attachments: visibleAttachments(m.attachments),
     body: text.length > MAX_BODY_CHARS ? L(`${text.slice(0, MAX_BODY_CHARS)}\n…[正文过长已截断]`, `${text.slice(0, MAX_BODY_CHARS)}\n…[body truncated]`) : text,
     ...(m.insight ? { insight: { ...m.insight, model: undefined, createdAt: undefined } } : {}),
     ...(m.security && m.security.verdict !== 'safe' ? { security: { verdict: m.security.verdict, signals: m.security.signals } } : {}),
@@ -447,27 +486,17 @@ export function createMcpServer(auth: AuthContext, requestSignal?: AbortSignal) 
         account_id: z.number().int().optional().describe(L('只搜索某个账户', 'Only search this account')),
         limit: z.number().int().min(1).max(MAX_SEARCH_RESULTS).optional().describe(L('返回条数，默认 20', 'Number of results, default 20')),
         cursor: z.string().max(200).optional().describe(L('翻页游标，来自上一次结果的 nextCursor', 'Pagination cursor from the previous result\'s nextCursor')),
+        dedupe: z.boolean().optional().describe(L('合并匹配的同一封邮件，其他副本列在 copies 中，默认不合并', 'Group matching copies of each message before paging and list the others in copies. Off by default')),
+        fields: z.array(z.enum(SEARCH_FIELDS)).min(1).max(SEARCH_FIELDS.length).optional().describe(L('仅返回指定的摘要字段，始终保留 id 和风险提示', 'Select summary fields. The id and any risk warning are always returned')),
+        include: z.array(z.enum(['attachments', 'text'])).max(2).optional().describe(L('另附本地缓存的附件信息或正文前 2000 字符，截断时用 get_email 查看', 'Also return cached attachment metadata or up to 2,000 characters of text. Use get_email when truncated')),
       },
       annotations: readOnly,
     },
-    async ({ query, account_id, limit, cursor }) =>
+    async ({ query, account_id, limit, cursor, dedupe, fields, include }) =>
       attempt(async () => {
-        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor });
+        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor, dedupe, include });
         return {
-          items: res.items.map((m) => ({
-            id: m.id,
-            threadId: m.threadId,
-            account: m.accountEmail,
-            folder: m.folder,
-            subject: m.subject,
-            from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
-            date: m.date,
-            snippet: m.snippet,
-            seen: m.seen,
-            flagged: m.flagged,
-            hasAttachments: m.hasAttachments,
-            ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
-          })),
+          items: res.items.map((m) => searchItemForAgent(m, fields)),
           nextCursor: res.nextCursor,
         };
       }),
