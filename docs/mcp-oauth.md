@@ -44,7 +44,7 @@ ChatGPT 自定义 MCP 连接器要求标准 OAuth。用户在 ChatGPT 添加 DaM
 
 | OAuth scope | 内部权限 | 能做什么 | 可见的 MCP 工具 |
 | --- | --- | --- | --- |
-| `mail:read` | read | 读邮件、会话、附件、草稿、统计、日报、通讯录 | `get_capabilities` `list_accounts` `list_folders` `semantic_search` `search_emails` `get_email` `get_thread` `get_attachment` `get_stats` `list_waiting` `list_subscriptions` `list_contacts` `translate_email` `get_report` `list_reports` `list_drafts` `get_draft` |
+| `mail:read` | read | 读邮件、会话、附件、草稿、统计、日报、通讯录 | `get_capabilities` `list_accounts` `list_folders` `semantic_search` `search_emails` `get_email` `get_thread` `get_attachment` `wait_for_email` `get_stats` `list_waiting` `list_subscriptions` `list_contacts` `translate_email` `get_report` `list_reports` `list_drafts` `get_draft` |
 | `mail:organize` | organize | 标记、移动、跟进提醒 | `mark_emails` `move_emails` `set_follow_up` `clear_follow_up` |
 | `mail:draft` | draft | 写草稿、提交网页审批、撤销 | `create_draft` `update_draft` `delete_draft` `add_attachment` `remove_attachment` `request_send` `cancel_send` |
 | `mail:send` | send | 不经网页审批直接发送**本授权创建的**草稿 | `send_draft` |
@@ -54,6 +54,8 @@ ChatGPT 自定义 MCP 连接器要求标准 OAuth。用户在 ChatGPT 添加 DaM
 - 未知 scope → `invalid_scope`；`openid` 被接受但忽略（不签发 ID Token）；没有任何 `mail:*` → `invalid_scope`
 - 退订、收信规则、通知渠道、忽略名单等工具**不对 OAuth 开放**
 - 每次工具调用在服务端检查权限。权限不足时默认 HTTP 403 + `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`；`MCP_OAUTH_SCOPE_CHALLENGE=tool` 时改为工具返回 `isError` 和 `_meta["mcp/www_authenticate"]`（两种模式下工具层都带这个兜底字段）。每个工具还声明 `_meta.securitySchemes`
+
+`wait_for_email` 使用 `mail:read`，仅检查授权的收件账户，等待期间不会发信或修改邮件。
 
 ### 资源归属与邮箱范围
 

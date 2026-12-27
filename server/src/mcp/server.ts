@@ -57,6 +57,7 @@ import {
 import { getReport, latestReport, listReports } from '../services/reports.js';
 import { semanticSearch } from '../services/semantic.js';
 import { translateMessage } from '../services/translate.js';
+import { waitForEmail } from '../services/wait-for-email.js';
 import { challenge403, resourceMetadataUrl } from '../oauth/resource.js';
 import { INTERNAL_TOOL_SCOPES, OAUTH_SCOPES, OAUTH_TOOL_SCOPES, type OAuthScope } from '../oauth/scopes.js';
 import { currentLocale, L, withLocale, type Locale } from '../i18n/index.js';
@@ -142,6 +143,8 @@ function draftForAgent(d: Draft, withText = false) {
     error: d.error,
     sendAt: d.sendAt,
     sentAt: d.sentAt,
+    // 不叫 sentMessageId：list_waiting 的同名字段是邮件的数字 ID
+    ...(d.sentMessageId ? { rfcMessageId: d.sentMessageId } : {}),
     ...(withText ? { finalText: composeText(d) } : {}),
   };
 }
@@ -312,7 +315,7 @@ function guardTools(server: McpServer, auth: AuthContext) {
   return authorizedTools;
 }
 
-export function createMcpServer(auth: AuthContext) {
+export function createMcpServer(auth: AuthContext, requestSignal?: AbortSignal) {
   const oauth = auth.kind === 'oauth';
   // 决定注册哪些工具；真正能否调用由 guardTools 按 auth.scopes 判断
   const visible = oauth ? OAUTH_VISIBLE : auth.scopes;
@@ -528,6 +531,41 @@ export function createMcpServer(auth: AuthContext) {
         };
       }
       return json({ ...meta, note: L('该类型附件暂不支持直接读取内容（PDF/Office 解析将在后续版本提供）', 'Reading this attachment type is not supported yet (PDF/Office parsing is planned)') });
+    },
+  );
+
+  server.registerTool(
+    'wait_for_email',
+    {
+      title: L('等待收信', 'Wait for email'),
+      description: L(
+        '检查指定账户的收件箱，未匹配时等待同步。返回最新匹配的 message_id，正文用 get_email 读取。超时仅表示尚未看到匹配项，可沿用 after 重试。',
+        'Check one inbox and wait for sync if needed. Read the latest matching message_id with get_email. On timeout, no match has been observed yet. Retry with the same after timestamp.',
+      ),
+      inputSchema: {
+        account_id: z.number().int().positive().max(2147483647).describe(L('接收邮件的账户 ID', 'Receiving account ID')),
+        after: z.iso.datetime({ offset: true }).describe(L('邮件日期下限（含，精确到秒），带时区的 ISO 8601 时间', 'Inclusive lower bound on the message date, to the second, ISO 8601 with time zone')),
+        from: z.string().trim().min(1).max(320).optional().describe(L('完整发件地址，不区分大小写', 'Exact sender address, case insensitive')),
+        subject_contains: z.string().trim().min(1).max(500).optional().describe(L('主题包含的文字，不区分大小写', 'Case-insensitive literal substring of the subject')),
+        rfc_message_id: z.string().trim().min(1).max(1000).optional().describe(L('完整 Message-ID 头，可用 get_draft 的 rfcMessageId', 'Exact Message-ID header, e.g. rfcMessageId from get_draft')),
+        timeout_seconds: z.number().int().min(0).max(30).optional().describe(L('默认等待 20 秒，0 只查一次', 'Wait up to 20 seconds by default, 0 for a single check')),
+      },
+      outputSchema: {
+        matched: z.boolean(),
+        message_id: z.number().int().nullable(),
+        last_sync_at: z.string().nullable(),
+        waited_ms: z.number().int().nonnegative(),
+      },
+      annotations: readOnly,
+    },
+    async (args, extra) => {
+      try {
+        const signal = requestSignal ? AbortSignal.any([requestSignal, extra.signal]) : extra.signal;
+        const result = await waitForEmail(scope, args, signal);
+        return { ...json(result), structuredContent: result };
+      } catch (err) {
+        return error(errorMessage(err));
+      }
     },
   );
 
@@ -1245,7 +1283,7 @@ export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: tru
     // SDK 默认只收 4 MB
     maxRequestBodySize: config.maxMcpRequestBytes,
   });
-  const server = createMcpServer(auth);
+  const server = createMcpServer(auth, c.req.raw.signal);
   await server.connect(transport);
   // 取消消息只可能针对同一批里的调用（每个请求独立的 server）。SDK 取消后不再回复，整个请求会一直挂着、
   // 审计也写不出来，而工具照样会执行，所以忽略它，正常返回结果（协议允许忽略）
