@@ -60,18 +60,17 @@ Call `get_capabilities` without arguments after an upgrade or a permission chang
 
 ## Search results
 
-By default, `search_emails` returns a summary for every matching copy. To list invoices once, with just their subjects and attachment details, pass these arguments.
+`search_emails` returns an email found in several folders or mailboxes once, such as a Gmail message in both Sent Mail and All Mail. To list invoices with just their subjects and attachment details, pass these arguments.
 
 ```json
 {
   "query": "subject:invoice has:attachment",
-  "dedupe": true,
   "fields": ["subject"],
   "include": ["attachments"]
 }
 ```
 
-- `dedupe` groups matching copies across authorized folders and accounts before pagination. Copies share the same Message-ID, sender and subject. Separate replies stay separate. Each result includes the representative's `accountId` and `folder`, plus the other matching copies in `copies` (each with `id`, `accountId` and `folder`). Keep the same search options when passing `nextCursor` as `cursor`.
+- Copies share the same Message-ID, sender and subject, and are grouped across authorized folders and accounts before pagination. Separate replies stay separate. When an email has other matching copies, the result includes its `accountId` and `folder`, and lists the others in `copies` (each with `id`, `accountId` and `folder`). When copies have the same date, the returned `id` is the inbox copy if there is one. To act on the email in every mailbox, include the ids in `copies` too. Pass `dedupe: false` to get every copy as its own result. Keep the same search options when passing `nextCursor` as `cursor`.
 - `fields` selects summary fields. Results always include `id` and any `risk` warning. Use `["id"]` for a compact list.
 - `include` can add `attachments` (metadata, excluding inline images), `text` (up to 2,000 characters), or both from the cached copy. If `truncated` is true, use `get_email` for more detail.
 

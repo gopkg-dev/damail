@@ -208,7 +208,7 @@ function searchItemForAgent(m: Awaited<ReturnType<typeof searchMessages>>['items
     ...(fields ? Object.fromEntries(fields.map((key) => [key, summary[key]])) : summary),
     // 精简摘要时仍保留操作所需的邮件 ID、合并来源和风险提示。
     id: m.id,
-    ...(m.copies ? { accountId: m.accountId, folder: m.folder, copies: m.copies } : {}),
+    ...(m.copies?.length ? { accountId: m.accountId, folder: m.folder, copies: m.copies } : {}),
     ...(m.risk ? { risk: m.risk } : {}),
     ...(m.attachments ? { attachments: visibleAttachments(m.attachments) } : {}),
     ...(m.text !== undefined ? { text: text ?? null } : {}),
@@ -480,13 +480,13 @@ export function createMcpServer(auth: AuthContext, requestSignal?: AbortSignal) 
     {
       title: L('搜索邮件', 'Search emails'),
       description:
-        L(`在所有已同步邮箱中搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder: is:unread is:starred has:attachment after: before: 等语法，最多 ${MAX_QUERY_CONDITIONS} 个条件；为空时返回最新邮件。`, `Search emails across all synced mailboxes, newest first, returning summaries. query supports from: to: subject: account: folder: is:unread is:starred has:attachment after: before: and more, up to ${MAX_QUERY_CONDITIONS} conditions; empty returns the latest mail.`),
+        L(`在所有已同步邮箱中搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder: is:unread is:starred has:attachment after: before: 等语法，最多 ${MAX_QUERY_CONDITIONS} 个条件；为空时返回最新邮件。同一封邮件在多个文件夹或邮箱里只返回一条，其他副本的 id、accountId 和 folder 列在 copies 里。`, `Search emails across all synced mailboxes, newest first, returning summaries. query supports from: to: subject: account: folder: is:unread is:starred has:attachment after: before: and more, up to ${MAX_QUERY_CONDITIONS} conditions; empty returns the latest mail. An email found in several folders or mailboxes is returned once, with the id, accountId and folder of its other copies in copies.`),
       inputSchema: {
         query: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional().describe(L('搜索语句，例如 "from:amazon is:unread after:2026-10-01 发票"', 'Search query, e.g. "from:amazon is:unread after:2026-10-01 invoice"')),
         account_id: z.number().int().optional().describe(L('只搜索某个账户', 'Only search this account')),
         limit: z.number().int().min(1).max(MAX_SEARCH_RESULTS).optional().describe(L('返回条数，默认 20', 'Number of results, default 20')),
         cursor: z.string().max(200).optional().describe(L('翻页游标，来自上一次结果的 nextCursor', 'Pagination cursor from the previous result\'s nextCursor')),
-        dedupe: z.boolean().optional().describe(L('合并匹配的同一封邮件，其他副本列在 copies 中，默认不合并', 'Group matching copies of each message before paging and list the others in copies. Off by default')),
+        dedupe: z.boolean().optional().describe(L('是否合并匹配的同一封邮件，默认 true；传 false 时每个副本单独返回', 'Group matching copies of the same message. Default true; pass false to return every copy separately')),
         fields: z.array(z.enum(SEARCH_FIELDS)).min(1).max(SEARCH_FIELDS.length).optional().describe(L('仅返回指定的摘要字段，始终保留 id 和风险提示', 'Select summary fields. The id and any risk warning are always returned')),
         include: z.array(z.enum(['attachments', 'text'])).max(2).optional().describe(L('另附本地缓存的附件信息或正文前 2000 字符，截断时用 get_email 查看', 'Also return cached attachment metadata or up to 2,000 characters of text. Use get_email when truncated')),
       },
@@ -494,7 +494,7 @@ export function createMcpServer(auth: AuthContext, requestSignal?: AbortSignal) 
     },
     async ({ query, account_id, limit, cursor, dedupe, fields, include }) =>
       attempt(async () => {
-        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor, dedupe, include });
+        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor, dedupe: dedupe ?? true, include });
         return {
           items: res.items.map((m) => searchItemForAgent(m, fields)),
           nextCursor: res.nextCursor,

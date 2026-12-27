@@ -60,18 +60,17 @@ ChatGPT 等不方便填 Key 的客户端用 OAuth 登录授权，见 [ChatGPT �
 
 ## 搜索结果
 
-`search_emails` 默认逐条返回匹配的邮件摘要。下面的参数可让每封发票邮件只出现一次，并精简到主题和附件信息。
+同一封邮件出现在多个文件夹或邮箱里时（例如 Gmail 的「已发送」和「所有邮件」），`search_emails` 只返回一条。下面的参数列出发票邮件，并精简到主题和附件信息。
 
 ```json
 {
   "query": "subject:发票 has:attachment",
-  "dedupe": true,
   "fields": ["subject"],
   "include": ["attachments"]
 }
 ```
 
-- `dedupe` 在分页前合并授权范围内符合查询条件的副本。不同文件夹、不同邮箱中的邮件只要 Message-ID、发件人和主题都相同就合并，同一会话中的不同回信仍会分开。结果保留代表邮件的 `accountId` 和 `folder`，其余副本列在 `copies` 中，每项带 `id`、`accountId` 和 `folder`。翻页时保持搜索选项不变，把 `nextCursor` 作为 `cursor` 传入。
+- Message-ID、发件人和主题都相同的邮件视为副本，在分页前跨授权的文件夹和邮箱合并，同一会话中的不同回信仍会分开。有其他匹配的副本时，结果带上这封的 `accountId` 和 `folder`，其余副本列在 `copies` 中，每项含 `id`、`accountId` 和 `folder`。副本日期相同时，收件箱里有这封就返回收件箱那一份的 `id`。要对所有邮箱里的这封邮件操作，把 `copies` 里的 id 一起传上。传 `dedupe: false` 可让每个副本单独返回。翻页时保持搜索选项不变，把 `nextCursor` 作为 `cursor` 传入。
 - `fields` 指定要返回的摘要字段。结果始终保留 `id` 和已有的 `risk` 风险提示。只需要邮件编号时可传 `["id"]`。
 - `include` 可额外读取本地缓存的 `attachments`（附件信息，排除内嵌图片）和 `text`（最多 2000 字符），可单选或同时选择。若 `truncated` 为真，可用 `get_email` 查看详情。
 

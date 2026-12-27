@@ -41,18 +41,18 @@ async function search(args: Record<string, unknown> = {}, key = env.apiKey.value
   return JSON.parse(r.json.result!.content![0].text);
 }
 
-test('default remains flat, fields restrict summaries, and includes are opt-in', async () => {
-  const { items } = await search();
+test('dedupe: false returns every copy, fields restrict summaries, and includes are opt-in', async () => {
+  const { items } = await search({ dedupe: false });
   assert.equal(items.length, 4);
   assert.equal(items[0].account, env.accounts.work.email);
   assert.equal(items[0].from, env.messages.work.fromAddress);
   for (const key of ['copies', 'accountId', 'attachments', 'text', 'truncated']) assert.ok(!(key in items[0]));
-  const { items: slim } = await search({ fields: ['subject'], limit: 1 });
+  const { items: slim } = await search({ fields: ['subject'], limit: 1, dedupe: false });
   assert.deepEqual(slim, [{ id: env.messages.work.id, subject: env.messages.work.subject }]);
 });
 
 test('dedupe groups copies before paging, keeps distinct messages in one thread and warns about risky copies', async () => {
-  const args = { dedupe: true, fields: ['id', 'flagged', 'seen'], limit: 1 };
+  const args = { fields: ['id', 'flagged', 'seen'], limit: 1 };
   const first = await search(args);
   assert.deepEqual(first.items, [{
     id: env.messages.work.id, accountId: env.accounts.work.id, folder: 'INBOX', flagged: true, seen: false, risk: 'dangerous',
@@ -65,7 +65,7 @@ test('dedupe groups copies before paging, keeps distinct messages in one thread 
   const second = await search({ ...args, cursor: first.nextCursor });
   assert.equal(second.items.length, 1);
   assert.equal(second.items[0].id, replyId);
-  assert.deepEqual(second.items[0].copies, []);
+  assert.ok(!('copies' in second.items[0]));
   assert.equal(second.nextCursor, null);
 });
 
@@ -78,11 +78,11 @@ test('only matching and authorized copies affect flags, risk and provenance', as
     copies: [{ id: archiveId, accountId: env.accounts.work.id, folder: 'All Mail' }],
   }]);
   const inbox = await search({ ...args, query: query + ' folder:inbox', account_id: env.accounts.work.id });
-  assert.deepEqual(inbox.items[0].copies, []);
+  assert.ok(!('copies' in inbox.items[0]));
 });
 
 test('cached previews preserve attachment indices and avoid splitting emoji at the text cap', async () => {
-  const args = { fields: ['id'], limit: 1 };
+  const args = { fields: ['id'], limit: 1, dedupe: false };
   const meta = await search({ ...args, include: ['attachments'] });
   assert.deepEqual(meta.items, [{ id: env.messages.work.id, attachments: [attachment], truncated: false }]);
   const preview = await search({ ...args, include: ['text'] });
