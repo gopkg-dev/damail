@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, afterEach, before, describe, test } from 'node:test';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { setup, type Env } from './helpers.js';
 
@@ -236,6 +237,33 @@ describe('OpenAI Responses API assistant loop', () => {
     assert.equal(usage.inputTokens, 320);
     assert.equal(usage.outputTokens, 55);
     assert.equal(usage.cacheReadTokens, 140);
+  });
+
+  test('search_emails 把多个文件夹里的同一封邮件合成一条交给模型', async (t) => {
+    const { db, schema, messages } = env;
+    const { id: _id, ...work } = messages.work;
+    const [all] = await db.insert(schema.folders).values({ accountId: work.accountId, path: '[Gmail]/All Mail', name: 'All Mail', specialUse: '\\All' }).returning();
+    t.after(() => db.delete(schema.folders).where(eq(schema.folders.id, all!.id)));
+    const [copy] = await db.insert(schema.messages).values({ ...work, folderId: all!.id }).returning();
+
+    let output = '';
+    stubFetch((_url, init) => {
+      const { input } = JSON.parse(String(init?.body ?? '{}')) as { input: Array<Record<string, unknown>> };
+      const result = input.find((x) => x.type === 'function_call_output');
+      if (result) output = String(result.output);
+      const item = result
+        ? { id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }
+        : { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'search_emails', arguments: '{"query":"subject:work-mail"}' };
+      return sseResponse([
+        { event: 'response.output_item.done', data: { type: 'response.output_item.done', output_index: 0, item } },
+        { event: 'response.completed', data: { type: 'response.completed', response: { status: 'completed', output: [item], usage: { input_tokens: 1, output_tokens: 1 } } } },
+      ]);
+    });
+    await assistantMod.runAssistant(auth(), [{ role: 'user', content: 'Find work-mail' }], () => {}, new AbortController().signal);
+
+    const items = JSON.parse(output.slice(output.indexOf('['), output.lastIndexOf(']') + 1)) as { id: number; copies?: unknown }[];
+    assert.deepEqual(items.map((m) => m.id), [messages.work.id]);
+    assert.deepEqual(items[0]!.copies, [{ id: copy!.id, accountId: work.accountId, folder: '[Gmail]/All Mail' }]);
   });
 
   test('非法 JSON 工具参数返回 INVALID_JSON 给模型继续处理', async () => {

@@ -383,7 +383,7 @@ export function createMcpServer(auth: AuthContext) {
     {
       title: L('搜索邮件', 'Search emails'),
       description:
-        L(`在所有已同步邮箱中搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder: is:unread is:starred has:attachment after: before: 等语法，最多 ${MAX_QUERY_CONDITIONS} 个条件；为空时返回最新邮件。`, `Search emails across all synced mailboxes, newest first, returning summaries. query supports from: to: subject: account: folder: is:unread is:starred has:attachment after: before: and more, up to ${MAX_QUERY_CONDITIONS} conditions; empty returns the latest mail.`),
+        L(`在所有已同步邮箱中搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder: is:unread is:starred has:attachment after: before: 等语法，最多 ${MAX_QUERY_CONDITIONS} 个条件；为空时返回最新邮件。同一封邮件在多个文件夹或邮箱里只返回一条，其他副本的 id、accountId 和 folder 列在 copies 里。`, `Search emails across all synced mailboxes, newest first, returning summaries. query supports from: to: subject: account: folder: is:unread is:starred has:attachment after: before: and more, up to ${MAX_QUERY_CONDITIONS} conditions; empty returns the latest mail. An email found in several folders or mailboxes is returned once, with the id, accountId and folder of its other copies in copies.`),
       inputSchema: {
         query: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional().describe(L('搜索语句，例如 "from:amazon is:unread after:2026-10-01 发票"', 'Search query, e.g. "from:amazon is:unread after:2026-10-01 invoice"')),
         account_id: z.number().int().optional().describe(L('只搜索某个账户', 'Only search this account')),
@@ -394,7 +394,7 @@ export function createMcpServer(auth: AuthContext) {
     },
     async ({ query, account_id, limit, cursor }) =>
       attempt(async () => {
-        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor });
+        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor, dedupe: true });
         return {
           items: res.items.map((m) => ({
             id: m.id,
@@ -409,6 +409,7 @@ export function createMcpServer(auth: AuthContext) {
             flagged: m.flagged,
             hasAttachments: m.hasAttachments,
             ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
+            ...(m.copies?.length ? { copies: m.copies } : {}),
           })),
           nextCursor: res.nextCursor,
         };

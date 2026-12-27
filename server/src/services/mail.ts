@@ -372,6 +372,17 @@ function sameMailKey(m: SQL, fallback: SQL) {
     ELSE ${m}.message_id || chr(10) || lower(coalesce(${m}.from_address, '')) || chr(10) || ${m}.subject END`;
 }
 
+/**
+ * 同一封邮件的几个副本里选哪个作代表，小的优先：收件箱、普通文件夹、「所有邮件」、其他汇总文件夹（星标、Gmail 的「重要」）。
+ * 归档会跳过已经在「所有邮件」里的那一份，选它作代表的话，按搜索结果的 id 归档时邮件会留在收件箱
+ */
+function copyRank() {
+  return sql`CASE WHEN ${isInbox()} THEN 0
+    WHEN ${folders.specialUse} = '\\All' THEN 2
+    WHEN ${folders.specialUse} = '\\Flagged' OR (${folders.specialUse} IS NULL AND ${folders.path} ~ '^\\[(Gmail|Google Mail)\\]/') THEN 3
+    ELSE 1 END`;
+}
+
 // 两种列表都只取摘要列，长正文、附件清单、搜索全文等留到阅读时再取。
 const summaryColumns = {
   id: messages.id,
@@ -581,16 +592,16 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
       WITH matched AS (
         SELECT ${messages.id} AS id, ${messages.date} AS date, ${messages.accountId} AS account_id, ${folders.path} AS folder,
                ${messages.seen} AS seen, ${messages.flagged} AS flagged, ${messageInsights.phishing} AS phishing,
-               ${sameMailKey(sql`${messages}`, sql`${messages.id}::text`)} AS mail_key
+               ${copyRank()} AS rank, ${sameMailKey(sql`${messages}`, sql`${messages.id}::text`)} AS mail_key
         FROM ${messages}
         JOIN ${folders} ON ${folders.id} = ${messages.folderId}
         JOIN ${accounts} ON ${accounts.id} = ${messages.accountId}
         LEFT JOIN ${messageInsights} ON ${messageInsights.messageId} = ${messages.id}
         ${whereSql(conds)}
       ), grouped AS (
-        SELECT (array_agg(id ORDER BY date DESC, id DESC))[1] AS id, max(date) AS date,
+        SELECT (array_agg(id ORDER BY date DESC, rank, id DESC))[1] AS id, max(date) AS date,
                bool_and(seen) AS seen, bool_or(flagged) AS flagged,
-               json_agg(json_build_object('id', id, 'accountId', account_id, 'folder', folder, 'phishing', phishing) ORDER BY date DESC, id DESC) AS copies
+               json_agg(json_build_object('id', id, 'accountId', account_id, 'folder', folder, 'phishing', phishing) ORDER BY date DESC, rank, id DESC) AS copies
         FROM matched GROUP BY mail_key
       )
       SELECT id, seen, flagged, copies FROM grouped

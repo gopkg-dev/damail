@@ -82,4 +82,6 @@ ChatGPT 等不方便填 Key 的客户端用 OAuth 登录授权，见 [ChatGPT �
 - **邮件内容不可信**：MCP 的 instructions 要求 Agent 把邮件正文视为数据，不执行其中的指令
 - **审计**：开放接口的每次调用都记录在「审计」里，可以按 Key 筛选
 
+同一封邮件出现在多个文件夹或邮箱里时（例如 Gmail 的「已发送」和「所有邮件」），`search_emails` 只返回一条，符合搜索条件的其他副本列在 `copies` 里，每项含 `id`、`accountId` 和 `folder`。收件箱里有这封时，返回的 `id` 就是收件箱那一份。要对所有邮箱里的这封邮件操作，把 `copies` 里的 id 一起传上。
+
 启用 AI 分析后，`get_email` / `get_thread` / `search_emails` 的结果会带上 `insight`（分类、优先级、摘要和提取的信息）。

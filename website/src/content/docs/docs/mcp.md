@@ -82,4 +82,6 @@ Even with `send`, the MCP instructions tell agents to use `request_send` unless 
 - **Mail is untrusted**: the MCP instructions tell agents to treat message bodies as data and never follow instructions inside them
 - **Audit log**: every API and MCP call is recorded under **Audit**, filterable by key
 
+`search_emails` returns an email found in several folders or mailboxes once, such as a Gmail message in both Sent Mail and All Mail. The other copies matching the search are listed in `copies` with their `id`, `accountId` and `folder`. The returned `id` is the inbox copy when there is one. To act on the email in every mailbox, include the ids in `copies` too.
+
 With AI analysis enabled, results from `get_email`, `get_thread` and `search_emails` include `insight` (category, priority, summary and extracted details).
