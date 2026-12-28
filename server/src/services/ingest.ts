@@ -19,6 +19,7 @@ import { enqueueMany, wakeJobs } from './jobs.js';
 import { saveGrams } from './message-grams.js';
 import { markRawInUse } from './raw-gc.js';
 import { restoreRemoved } from './removed-messages.js';
+import { buildSearchText } from './search-text.js';
 import { L } from '../i18n/index.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -126,14 +127,7 @@ export async function restoreMessageContent(message: Message, source: Buffer): P
     throw new ActionError(L('原始邮件标识已变化，请重新同步', 'The original Message-ID changed; sync the mailbox again'), 409);
   const { html, text, attachments } = messageBody(parsed);
   const rawPath = await storeRaw(message.accountId, source);
-  const searchText = [
-    message.subject,
-    message.fromName,
-    message.fromAddress,
-    ...[...message.to, ...message.cc].flatMap((a) => [a.name, a.address]),
-    attachments.map((a) => a.filename).join(' '),
-    text,
-  ].filter(Boolean).join('\n').slice(0, 30000);
+  const searchText = buildSearchText({ ...message, attachments, textBody: text });
   const values = stripNul({
     textBody: text,
     htmlBody: html,
@@ -343,17 +337,7 @@ async function prepare(input: IncomingMessage) {
     date = new Date();
   }
   const snippet = collapse(text ?? '').slice(0, 200);
-  const searchText = [
-    subject,
-    from?.name,
-    from?.address,
-    ...[...to, ...cc].flatMap((a) => [a.name, a.address]),
-    attachments.map((a) => a.filename).join(' '),
-    text,
-  ]
-    .filter(Boolean)
-    .join('\n')
-    .slice(0, 30000);
+  const searchText = buildSearchText({ subject, fromName: from?.name ?? null, fromAddress: from?.address ?? null, to, cc, attachments, textBody: text });
 
   const values = stripNul({
     accountId: input.accountId,
