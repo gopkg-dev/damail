@@ -53,6 +53,8 @@ const smtp = net.createServer((socket) => {
       } else if (line.startsWith('MAIL')) {
         if (mode === 'drop-mail') return void socket.destroy();
         socket.write(mode === 'reject' ? '550 no\r\n' : mode === 'reject-nul' ? '550 bad\0user\r\n' : '250 ok\r\n');
+      } else if (line.startsWith('RCPT') && line.includes('REJECTED')) {
+        socket.write('550 no such recipient\r\n');
       } else if (line === 'DATA') {
         data = true;
         socket.write('354 go\r\n');
@@ -105,10 +107,10 @@ const call = (method: string, url: string, body?: unknown) =>
   });
 const draftOf = async (id: number) => (await env.db.query.drafts.findFirst({ where: eq(env.schema.drafts.id, id) }))!;
 
-async function newDraft() {
+async function newDraft(to = ['friend@example.com']) {
   const [d] = await env.db
     .insert(env.schema.drafts)
-    .values({ accountId: env.accounts.work.id, to: [{ address: 'friend@example.com' }], subject: 'delivery', body: 'hi' })
+    .values({ accountId: env.accounts.work.id, to: to.map((address) => ({ address })), subject: 'delivery', body: 'hi' })
     .returning();
   return d!.id;
 }
@@ -171,6 +173,31 @@ describe('自动重试', () => {
     const d = await process(await newDraft());
     assert.equal(d.status, 'failed');
     assert.doesNotMatch(d.error!, /无法确认/);
+  });
+});
+
+describe('部分收件人被拒收', () => {
+  test('记为已发送，同时列出被拒的地址和原因，不自动重发', async (t) => {
+    t.mock.method(console, 'warn', () => {});
+    const id = await newDraft(['friend@example.com', 'rejected-1@example.com', 'rejected-2@example.com']);
+    // 一变成「已发送」说明就在，不用等收尾
+    const d = await process(id);
+    assert.equal(d.status, 'sent');
+    assert.match(d.error!, /rejected-1@example\.com（550 no such recipient）、rejected-2@example\.com（550 no such recipient）/);
+    assert.doesNotMatch(d.error!, /friend@/);
+    // 测试账户没有「已发送」文件夹，收尾还会加一条说明，不能把被拒的提示盖掉
+    for (let i = 0; i < 100 && !(await draftOf(id)).error!.includes('已发送」文件夹'); i++) await new Promise((r) => setTimeout(r, 50));
+    const settled = await draftOf(id);
+    assert.match(settled.error!, /rejected-1@example\.com.*；没有找到「已发送」文件夹/);
+    assert.deepEqual([settled.status, settled.attempts, received.length], ['sent', 1, 1]);
+  });
+
+  test('全部被拒收：仍标为失败', async (t) => {
+    t.mock.method(console, 'warn', () => {});
+    const d = await process(await newDraft(['rejected@example.com']));
+    assert.equal(d.status, 'failed');
+    assert.match(d.error!, /收件人被服务器拒绝：550 no such recipient/);
+    assert.equal(received.length, 0);
   });
 });
 

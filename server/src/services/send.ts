@@ -50,7 +50,7 @@ function createTransport(p: SmtpParams) {
   return transport;
 }
 
-type SmtpError = Error & { code?: string; responseCode?: number; response?: string; command?: string };
+type SmtpError = Error & { code?: string; responseCode?: number; response?: string; command?: string; recipient?: string };
 
 export function describeSmtpError(err: unknown): string {
   if (err instanceof OAuthRefreshError) return err.message;
@@ -92,7 +92,10 @@ function isConnectionError(err: unknown) {
  * 通过 SMTP 投递。started 表示会话（连接、握手、登录）已经就绪、开始提交这封邮件：
  * nodemailer 在发 MAIL FROM 之前才创建正文流，这时调用 transform 的工厂函数，没有这一步正文不可能发出去。
  */
-async function submitSmtp(params: SmtpParams, mail: Mail.Options): Promise<{ ok: true } | { ok: false; error: unknown; started: boolean }> {
+async function submitSmtp(
+  params: SmtpParams,
+  mail: Mail.Options,
+): Promise<{ ok: true; rejected: SmtpError[] } | { ok: false; error: unknown; started: boolean }> {
   let started = false;
   const transport = createTransport(params);
   transport.use('stream', (m, done) => {
@@ -103,13 +106,23 @@ async function submitSmtp(params: SmtpParams, mail: Mail.Options): Promise<{ ok:
     done();
   });
   try {
-    await transport.sendMail(mail);
-    return { ok: true };
+    // 只要有一个收件人被接受就算成功，其余被拒的列在 rejectedErrors 里（类型声明里漏了这个字段）
+    const info = (await transport.sendMail(mail)) as { rejectedErrors?: SmtpError[] };
+    return { ok: true, rejected: info.rejectedErrors ?? [] };
   } catch (error) {
     return { ok: false, error, started };
   } finally {
     transport.close();
   }
+}
+
+/** 部分收件人被拒收时给用户的说明。其他人已经收到，整封重发会让他们收到两份 */
+function rejectedNote(rejected: SmtpError[]) {
+  const reason = (e: SmtpError) => e.response ?? e.message;
+  return L(
+    `部分收件人被服务器拒绝，没有收到这封邮件：${rejected.map((e) => `${e.recipient}（${reason(e)}）`).join('、')}。其他收件人已发出，重发时请只填被拒的地址`,
+    `The server rejected some recipients, who did not get this message: ${rejected.map((e) => `${e.recipient} (${reason(e)})`).join(', ')}. It was sent to everyone else, so resend only to the rejected addresses`,
+  );
 }
 
 export async function testSmtpConnection(p: SmtpParams) {
@@ -292,11 +305,16 @@ async function deliver(d: Draft) {
       if (lost && !res.started) return retryLater(d, message);
       return finish(d, 'failed', message);
     }
+    if (res.rejected.length) {
+      console.warn(`[send] 草稿 ${d.id} 有 ${res.rejected.length} 个收件人被服务器拒绝`);
+      notes.push(rejectedNote(res.rejected));
+    }
   }
 
   console.log(`[send] 草稿 ${d.id} 已通过 ${d.fromAddress ?? account.email} 发出`);
   // 等「已发送」写进数据库再收尾：收尾也要用数据库，写的说明还会被补写的结果覆盖。失败只记录，不影响「已发送」状态
-  await settle(d, { status: 'sent', error: null, sentMessageId: String(mail.messageId) }, () =>
+  // 已有的说明和「已发送」一起写入，不等收尾：收尾要好几秒，中途退出也不能丢
+  await settle(d, { status: 'sent', error: notes.join('；') || null, sentMessageId: String(mail.messageId) }, () =>
     afterSent(d, account, mail, notes).catch((err) => console.warn(`[send] 草稿 ${d.id} 发出后的收尾工作出错`, loggableError(err))),
   );
 }
