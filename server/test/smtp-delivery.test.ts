@@ -113,9 +113,7 @@ async function newDraft() {
   return d!.id;
 }
 
-const release = (id: number) => env.db.update(env.schema.drafts).set({ sendAt: new Date(0) }).where(eq(env.schema.drafts.id, id));
-
-/** 立即到期，等队列处理完这一次 */
+/** 立即到期，等队列处理完这一次。调用前别先让草稿到期：队列可能已经在发，这里会把它又放回队列 */
 async function process(id: number) {
   const { attempts } = await draftOf(id);
   await env.db.update(env.schema.drafts).set({ status: 'queued', sendAt: new Date(0) }).where(eq(env.schema.drafts.id, id));
@@ -231,8 +229,8 @@ describe('退订邮件', () => {
     assert.equal((await rowOf(id)).status, 'failed');
     assert.equal((await call('POST', `/api/v1/drafts/${body.draftId}/send`, {})).status, 200);
     assert.equal((await rowOf(id)).status, 'sending');
-    await release(body.draftId);
-    await process(body.draftId);
+    assert.equal((await process(body.draftId)).status, 'sent');
+    assert.equal(received.length, 1);
     assert.equal((await rowOf(id)).status, 'done');
   });
 
