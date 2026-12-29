@@ -25,6 +25,13 @@ description: 各家邮箱的授权方式，以及 Gmail / Outlook 的 OAuth2 配
 
 服务器直连不了邮箱（例如国内服务器连 Gmail）时，可以在「设置 → 代理设置」添加 HTTP / SOCKS 代理，再在邮箱设置里选用，详见[代理设置](/zh/docs/proxies/)。
 
+## Free Custom Domain Email（其他 IMAP）
+
+在 [Free Custom Domain Email](https://freecustomdomain.email/) 的「Mail apps」页面为邮箱创建应用专用密码。在 DaMail 中选择「其他 IMAP」，收件和发件服务器都使用完整的邮箱地址及该应用专用密码。
+
+- 收件 IMAP：`mail.freecustomdomain.email`，端口 `993`，启用 SSL/TLS。
+- 发件 SMTP：`mail.freecustomdomain.email`，端口 `465`，启用 SSL/TLS。
+
 ## Outlook / Microsoft 365（OAuth2）
 
 1. 在 [Microsoft Entra 应用注册](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) 新建应用，账户类型选「任何组织目录中的账户和个人 Microsoft 账户」
