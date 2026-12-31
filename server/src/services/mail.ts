@@ -846,7 +846,7 @@ export async function getAttachment(scope: Scope, messageId: number, index: numb
   if (!msg.rawPath) return null;
   const raw = await readRaw(msg.rawPath);
   // 快速路径：只解码目标附件；和入库时记录的大小一致才采用，否则退回完整解析
-  const meta = msg.attachments[index];
+  const meta = msg.attachments.find((a) => a.index === index);
   if (meta) {
     try {
       const part = findAttachmentPart(raw, index);

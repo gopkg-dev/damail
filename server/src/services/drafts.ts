@@ -286,6 +286,7 @@ async function copySourceAttachments(draftId: number, msg: Message, mode: DraftM
   const cids = new Map<string, string>();
   const embedded = new Map<string, Buffer>();
   for (const att of parsed.attachments) {
+    if (att.unpacked) continue;
     const key = att.contentId ? cidKey(att.contentId) : '';
     if (key && refs.has(key) && isImagePart(att.contentType, att.filename)) {
       const first = embedded.get(key);
