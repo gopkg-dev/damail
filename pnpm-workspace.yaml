@@ -3,3 +3,6 @@ packages:
   - web
 allowBuilds:
   esbuild: true
+# pdfjs-dist 只用来提取文字，不需要画布的原生模块
+ignoredOptionalDependencies:
+  - '@napi-rs/canvas'

@@ -74,6 +74,17 @@ ChatGPT 等不方便填 Key 的客户端用 OAuth 登录授权，见 [ChatGPT �
 - `fields` 指定要返回的摘要字段。结果始终保留 `id` 和已有的 `risk` 风险提示。只需要邮件编号时可传 `["id"]`。
 - `include` 可额外读取本地缓存的 `attachments`（附件信息，排除内嵌图片）和 `text`（最多 2000 字符），可单选或同时选择。若 `truncated` 为真，可用 `get_email` 查看详情。
 
+## 读取附件
+
+先调用 `get_email`，再把邮件 ID 和 `attachments[].index` 传给 `get_attachment`。
+
+- **文本文件**：返回内容，最大 500 KB。
+- **图片**（PNG、JPEG、GIF、WebP）：以图片形式返回，最大 5 MB。
+- **PDF**：返回提取出的文字和页数 `pageCount`，文件最大 25 MB，最多返回 10 万个字符。只读到一部分时 `truncated` 为真，`note` 说明原因。扫描件里没有可提取的文字。
+- **其他文件**：只返回文件名、类型和大小。
+
+PDF 一次解析一个，每个最多 10 秒。
+
 ## 给草稿添加附件
 
 先用 `create_draft` 建好草稿，再用 `add_attachment` 逐个添加，每次一个文件。内容来源三选一：
