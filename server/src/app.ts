@@ -16,7 +16,7 @@ import { analyticsRoutes, reportsAdminRoutes, reportsRoutes } from './api/report
 import { securityAdminRoutes } from './api/security-admin.js';
 import { assistantRoutes } from './api/assistant.js';
 import { oauthAdminRoutes, oauthRoutes } from './api/oauth.js';
-import { v1Routes } from './api/v1.js';
+import { attachmentDownloadRoutes, v1Routes } from './api/v1.js';
 import { config } from './config.js';
 import { L, localeMiddleware, t } from './i18n/index.js';
 import { errorMessage, loggableError } from './lib/db-errors.js';
@@ -79,7 +79,8 @@ export function createApp() {
 
   app.use('*', localeMiddleware);
   app.use('*', requestBodyLimits());
-  app.use('/api/*', logger());
+  // 访问日志包含查询参数，附件下载链接里的令牌不能写进去
+  app.use('/api/*', logger((line) => console.log(line.replace(/([?&]token=)[^&\s]*/gi, '$1***'))));
   // 只压缩接口的 JSON：事件流（text/event-stream）、附件等原样流式返回，/mcp 不经过这里
   app.use('/api/*', compress({ contentTypeFilter: /^application\/json\b/i }));
   app.use('*', secureHeaders({ crossOriginEmbedderPolicy: false, contentSecurityPolicy: undefined }));
@@ -103,6 +104,7 @@ export function createApp() {
   app.route('/api/v1/analytics', analyticsRoutes);
   app.route('/api/v1/rules', rulesRoutes);
   app.route('/api/v1/channels', channelListRoutes);
+  app.route('/api/v1/attachments', attachmentDownloadRoutes);
   app.route('/api/v1', v1Routes);
   app.route('/mcp', mcpRoutes);
   // MCP OAuth：受保护资源 / 授权服务器元数据、协议端点和登录同意页（未启用时全部 404）

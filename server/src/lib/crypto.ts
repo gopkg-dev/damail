@@ -11,6 +11,7 @@ function subKey(purpose: string): Buffer {
 // 派生标签沿用项目改名（MailHub → DaMail）前的名字：改了会导致已加密保存的邮箱凭证无法解密，不能修改
 const encKey = subKey('mailhub:secrets');
 const sessionKey = subKey('mailhub:session');
+const attachmentLinkKey = subKey('mailhub:attachment-link');
 const stableIdKey = subKey('mailhub:stable-id');
 
 /** 由 scope 派生稳定的 UUID 形式 ID：同一实例同一 scope 始终相同，不同实例互不相同，反推不出 scope */
@@ -55,26 +56,31 @@ export function sha256(input: string | Buffer): string {
   return createHash('sha256').update(input).digest('hex');
 }
 
-/** 会话令牌：base64url(json).hmac */
-export function signSession(payload: object): string {
+/** 签名令牌：base64url(json).hmac。每种用途一个密钥，不能混用 */
+function signToken(key: Buffer, payload: object): string {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = createHmac('sha256', sessionKey).update(body).digest('base64url');
+  const sig = createHmac('sha256', key).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
 
-export function verifySession<T>(token: string): T | null {
+function verifyToken(key: Buffer, token: string): unknown {
   const [body, sig] = token.split('.');
   if (!body || !sig) return null;
-  const expected = createHmac('sha256', sessionKey).update(body).digest('base64url');
+  const expected = createHmac('sha256', key).update(body).digest('base64url');
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   try {
-    return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as T;
+    return JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
   } catch {
     return null;
   }
 }
+
+export const signSession = (payload: object) => signToken(sessionKey, payload);
+export const verifySession = <T>(token: string) => verifyToken(sessionKey, token) as T | null;
+export const signAttachmentLink = (payload: object) => signToken(attachmentLinkKey, payload);
+export const verifyAttachmentLink = (token: string) => verifyToken(attachmentLinkKey, token);
 
 export function generateApiKey(): string {
   return `dm_${randomBytes(24).toString('base64url')}`;

@@ -74,6 +74,26 @@ Call `get_capabilities` without arguments after an upgrade or a permission chang
 - `fields` selects summary fields. Results always include `id` and any `risk` warning. Use `["id"]` for a compact list.
 - `include` can add `attachments` (metadata, excluding inline images), `text` (up to 2,000 characters), or both from the cached copy. If `truncated` is true, use `get_email` for more detail.
 
+## Reading attachments
+
+Call `get_email`, then pass the message ID and `attachments[].index` to `get_attachment`.
+
+- **Text files** return their content, up to 500 KB.
+- **Images** (PNG, JPEG, GIF and WebP) are returned as images, up to 5 MB.
+- **PDFs** up to 25 MB return their text and `pageCount`. At most 100,000 characters are returned. If only part of the text was read, `truncated` is true and `note` gives the reason. Scanned PDFs have no text to extract. A character that the file does not map to text appears as `�`, such as the hyphen in some invoice numbers. Text comes in the order the file stores it, so table columns may not match the order on the page.
+- **Other files** return only their name, type and size.
+
+PDFs are parsed one at a time, for up to 10 seconds each.
+
+### Downloading the original file
+
+To get the original file, for example to save an invoice, set `download_link: true`. Instead of the content, the tool returns `downloadUrl` and its expiry time, `downloadExpiresAt`. Fetch the link with a plain GET request.
+
+- A link works for 5 minutes and can be used more than once. **Anyone with the link can download the file without signing in**, so do not share it.
+- Revoking the API key or OAuth grant, or removing the mailbox from its scope, disables its links immediately.
+- Every download is recorded in the audit log. DaMail keeps the token out of its own logs, but a reverse proxy may record the full link in its access log.
+- Links start with `PUBLIC_URL`, which must be reachable from the machine the agent runs on.
+
 ## Adding attachments to a draft
 
 Create the draft with `create_draft`, then call `add_attachment` once per file. Pass exactly one source:
