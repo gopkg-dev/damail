@@ -82,6 +82,12 @@ describe('readPdfText', () => {
     assert.equal((await readPdfText(gbk)).text, '电子发票');
   });
 
+  test('字体没有给出对应文字的字符显示为 �', async () => {
+    const cmap = '/CIDInit /ProcSet findresource begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 2 beginbfchar <41> <0041> <2d> <0000> endbfchar endcmap end';
+    const font = [FONT.replace(' >>', ' /ToUnicode NEXT 0 R >>'), `<< /Length ${cmap.length} >>\nstream\n${cmap}\nendstream`];
+    assert.equal((await readPdfText(pdf([show('A-A')], font))).text, 'A\ufffdA');
+  });
+
   test('文字过长时截断，页数仍是总页数', async () => {
     const res = await readPdfText(pdf([show('a'.repeat(60))], [FONT], 5), { chars: 100 });
     assert.deepEqual([res.text.length, res.pageCount, res.stopped], [100, 5, 'limit']);

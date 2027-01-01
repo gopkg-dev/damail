@@ -80,7 +80,7 @@ Call `get_email`, then pass the message ID and `attachments[].index` to `get_att
 
 - **Text files** return their content, up to 500 KB.
 - **Images** (PNG, JPEG, GIF and WebP) are returned as images, up to 5 MB.
-- **PDFs** up to 25 MB return their text and `pageCount`. At most 100,000 characters are returned. If only part of the text was read, `truncated` is true and `note` gives the reason. Scanned PDFs have no text to extract.
+- **PDFs** up to 25 MB return their text and `pageCount`. At most 100,000 characters are returned. If only part of the text was read, `truncated` is true and `note` gives the reason. Scanned PDFs have no text to extract. A character that the file does not map to text appears as `�`, such as the hyphen in some invoice numbers.
 - **Other files** return only their name, type and size.
 
 PDFs are parsed one at a time, for up to 10 seconds each.

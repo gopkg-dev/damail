@@ -27,7 +27,9 @@ async function extract() {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      const text = (value.items as { str?: string; hasEOL?: boolean }[]).map((i) => (i.str ?? '') + (i.hasEOL ? '\n' : '')).join('');
+      const text = (value.items as { str?: string; hasEOL?: boolean }[]).map((i) => (i.str ?? '') + (i.hasEOL ? '\n' : '')).join('')
+        // 有的 PDF（如 Stripe 发票）把连字符的文字对照写成了空字符，换成 � 才看得出这里少了字
+        .replaceAll('\0', '\ufffd');
       if (!text) continue;
       const chunk = empty && left < maxChars ? `\n\n${text}` : text;
       empty = false;
