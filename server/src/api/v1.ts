@@ -1,10 +1,12 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
+import { resolveAttachmentLink } from '../auth/attachment-link.js';
 import { actorOf, readSession, requireAuth, requireScope, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { errorMessage } from '../lib/db-errors.js';
 import { audit, skipRequestAudit } from '../lib/audit.js';
+import { withCaller } from '../lib/caller.js';
 import { ActionError, deleteMessages, moveMessages, setFlags, setReplyDismissed, threadMessageIds } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { labelNames, listLabels, setBatchLabels, setMessageLabels } from '../services/labels.js';
@@ -46,7 +48,7 @@ import {
   type SearchInclude,
   type View,
 } from '../services/mail.js';
-import { L, pickLocale } from '../i18n/index.js';
+import { adoptUserLocale, L, pickLocale } from '../i18n/index.js';
 import { addIgnored, isIgnoredSender, listContacts, listIgnored, removeIgnored } from '../services/contacts.js';
 import { AiBudgetExceeded, checkAiBudget } from '../services/ai-budget.js';
 import { getAiConfig } from '../services/ai.js';
@@ -142,6 +144,23 @@ function contentDisposition(kind: 'inline' | 'attachment', filename: string) {
 
 // 允许浏览器内联预览的类型；其他一律强制下载，避免附件里的 HTML/SVG 在本站同源执行
 const INLINE_SAFE = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|text\/plain)$/i;
+
+/** 用 get_attachment 给出的限时链接下载，不需要登录，所以要挂在 v1Routes 前面 */
+export const attachmentDownloadRoutes = new Hono<AppEnv>().get('/download', async (c) => {
+  const link = await resolveAttachmentLink(c.req.query('token') ?? '');
+  if (!link) return c.json({ error: L('下载链接无效或已过期', 'The download link is invalid or has expired') }, 401);
+  const { auth, messageId, index } = link;
+  c.set('auth', auth);
+  await adoptUserLocale(auth.userId);
+  const att = await withCaller({ key: actorOf(auth), external: true }, () => getAttachment(auth.scope, messageId, index));
+  if (!att) return c.json({ error: L('附件不存在或无权访问', 'Attachment does not exist or is not accessible') }, 404);
+  audit(actorOf(auth), 'attachment.download', { target: `message:${messageId}`, detail: { index, filename: att.filename } });
+  return c.body(new Uint8Array(att.content), 200, {
+    'content-type': 'application/octet-stream',
+    'content-disposition': contentDisposition('attachment', att.filename),
+    'cache-control': 'no-store',
+  });
+});
 
 export const v1Routes = new Hono<AppEnv>()
   .use(requireAuth('read'))

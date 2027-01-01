@@ -2,7 +2,7 @@ import { and, eq, isNull, or, sql, lt } from 'drizzle-orm';
 import type { AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { mcpAuthorizations } from '../db/schema.js';
+import { mcpAuthorizations, type McpAuthorization } from '../db/schema.js';
 import { PgAdapter } from './adapter.js';
 import { isAllowedClientId } from './provider.js';
 import { BASE_SCOPES, internalScopes, isOAuthScope, type OAuthScope } from './scopes.js';
@@ -82,11 +82,21 @@ export async function resolveOAuthToken(token: string): Promise<AuthContext | nu
     )
     .catch(() => {});
 
-  return {
-    kind: 'oauth',
-    userId: authz.userId,
-    scopes: internalScopes(scopes),
-    scope: { accountIds: authz.accountIds ?? null },
-    oauth: { authorizationId: authz.id, clientId, scopes },
-  };
+  return oauthContext(authz, scopes);
+}
+
+const oauthContext = (authz: McpAuthorization, scopes: OAuthScope[]): AuthContext => ({
+  kind: 'oauth',
+  userId: authz.userId,
+  scopes: internalScopes(scopes),
+  scope: { accountIds: authz.accountIds ?? null },
+  oauth: { authorizationId: authz.id, clientId: authz.clientId, scopes },
+});
+
+/** 附件下载链接只记了授权编号：授权仍然有效时返回它的只读权限 */
+export async function resolveOAuthGrant(authorizationId: number): Promise<AuthContext | null> {
+  if (!config.mcpOAuth.enabled) return null;
+  const authz = await db.query.mcpAuthorizations.findFirst({ where: eq(mcpAuthorizations.id, authorizationId) });
+  if (!authz || authz.revokedAt || authz.resource !== config.mcpOAuth.resource || !isAllowedClientId(authz.clientId)) return null;
+  return authz.scopes.includes('mail:read') ? oauthContext(authz, ['mail:read']) : null;
 }

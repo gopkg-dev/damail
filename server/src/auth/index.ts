@@ -115,14 +115,16 @@ async function resolveApiKey(token: string): Promise<AuthContext | null> {
     .set({ lastUsedAt: new Date() })
     .where(and(eq(apiKeys.id, key.id), sql`(${apiKeys.lastUsedAt} IS NULL OR ${apiKeys.lastUsedAt} < now() - interval '1 minute')`))
     .catch(() => {});
-  return {
-    kind: 'apiKey',
-    userId: key.userId,
-    scopes: key.scopes,
-    scope: { accountIds: key.accountIds ?? null },
-    apiKeyId: key.id,
-  };
+  return apiKeyContext(key);
 }
+
+export const apiKeyContext = (key: typeof apiKeys.$inferSelect): AuthContext => ({
+  kind: 'apiKey',
+  userId: key.userId,
+  scopes: key.scopes,
+  scope: { accountIds: key.accountIds ?? null },
+  apiKeyId: key.id,
+});
 
 const oauthScopeFor = (internal: string) =>
   (Object.keys(OAUTH_SCOPES) as OAuthScope[]).find((s) => OAUTH_SCOPES[s].internal === internal);

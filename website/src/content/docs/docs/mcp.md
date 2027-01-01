@@ -85,6 +85,15 @@ Call `get_email`, then pass the message ID and `attachments[].index` to `get_att
 
 PDFs are parsed one at a time, for up to 10 seconds each.
 
+### Downloading the original file
+
+To get the original file, for example to save an invoice, set `download_link: true`. Instead of the content, the tool returns `downloadUrl` and its expiry time, `downloadExpiresAt`. Fetch the link with a plain GET request.
+
+- A link works for 5 minutes and can be used more than once. **Anyone with the link can download the file without signing in**, so do not share it.
+- Revoking the API key or OAuth grant, or removing the mailbox from its scope, disables its links immediately.
+- Every download is recorded in the audit log. DaMail keeps the token out of its own logs, but a reverse proxy may record the full link in its access log.
+- Links start with `PUBLIC_URL`, which must be reachable from the machine the agent runs on.
+
 ## Adding attachments to a draft
 
 Create the draft with `create_draft`, then call `add_attachment` once per file. Pass exactly one source:
