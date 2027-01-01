@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { convert as htmlToText } from 'html-to-text';
-import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser';
+import { simpleParser, type AddressObject, type Attachment, type ParsedMail as RawParsedMail } from 'mailparser';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { messages, threadAliases, type Address, type AttachmentMeta, type Message, type RemovedMessage } from '../db/schema.js';
@@ -13,7 +13,9 @@ import { isMessageDataError } from '../lib/db-errors.js';
 import { withBodyUnsubscribe } from '../lib/body-unsubscribe.js';
 import { parseListHeaders } from '../lib/list-headers.js';
 import { mailDate } from '../lib/mail-date.js';
+import { cidKey, cidRefs } from '../lib/quote-images.js';
 import { stripNul } from '../lib/strip-nul.js';
+import { decodeTnef, isTnef } from '../lib/tnef.js';
 import { ActionError } from './actions.js';
 import { enqueueMany, wakeJobs } from './jobs.js';
 import { saveGrams } from './message-grams.js';
@@ -42,8 +44,47 @@ export type IncomingMessage = {
 
 const parseOptions = { skipTextToHtml: true, skipImageLinks: true, keepCidLinks: true } as const;
 
+/** unpacked：winmail.dat 里的文件已经全部作为附件排在后面，它自己不再列出，也不随转发带上 */
+export type MailAttachment = Omit<Attachment, 'release' | 'partId'> & { unpacked?: boolean };
+export type ParsedMail = Omit<RawParsedMail, 'attachments'> & { attachments: MailAttachment[] };
+
 export async function parseRaw(source: Buffer): Promise<ParsedMail> {
-  return simpleParser(source, parseOptions);
+  const parsed: ParsedMail = await simpleParser(source, parseOptions);
+  parsed.attachments = unpackTnef(parsed.attachments, parsed.html || '');
+  return parsed;
+}
+
+/**
+ * 拆开 Outlook 的 winmail.dat。取出的文件排在所有原有附件之后，原有附件的序号不变：
+ * 附件按序号下载，浏览器会缓存，旧链接不能指到别的文件。没能全部取出时保留 winmail.dat
+ */
+function unpackTnef(attachments: MailAttachment[], html: string): MailAttachment[] {
+  if (!attachments.some(isTnef)) return attachments;
+  const refs = cidRefs(html);
+  const extracted: MailAttachment[] = [];
+  const list = attachments.map((a) => {
+    const tnef = isTnef(a) ? decodeTnef(a.content) : null;
+    if (!tnef?.files.length) return a;
+    for (const f of tnef.files) {
+      // 只有正文真的用到的图片才算内嵌，否则会从附件列表里消失
+      const inline = f.cid !== null && f.contentType.startsWith('image/') && refs.has(cidKey(f.cid));
+      extracted.push({
+        type: 'attachment',
+        filename: f.filename ?? undefined,
+        contentType: f.contentType,
+        contentDisposition: inline ? 'inline' : 'attachment',
+        contentId: f.cid ? `<${f.cid}>` : undefined,
+        cid: f.cid ?? undefined,
+        related: inline,
+        content: f.content,
+        size: f.content.length,
+        checksum: createHash('md5').update(f.content).digest('hex'),
+        headers: new Map(),
+      });
+    }
+    return tnef.complete ? { ...a, unpacked: true } : a;
+  });
+  return [...list, ...extracted];
 }
 
 export async function readRaw(rawPath: string): Promise<Buffer> {
@@ -101,11 +142,13 @@ function collapse(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-function messageBody(parsed: ParsedMail | null) {
+export function messageBody(parsed: ParsedMail | null) {
   const html = parsed?.html || null;
   let text = parsed?.text ?? null;
   if (!text && html) text = htmlToText(html, { wordwrap: false, selectors: [{ selector: 'img', format: 'skip' }] });
-  const attachments: AttachmentMeta[] = (parsed?.attachments ?? []).map((a, index) => {
+  // index 是在解析结果里的位置；去掉拆开了的 winmail.dat 之后不一定连续，查找时要比对 index，不能当数组下标
+  const attachments: AttachmentMeta[] = (parsed?.attachments ?? []).flatMap((a, index) => {
+    if (a.unpacked) return [];
     const cid = a.contentId ? a.contentId.replace(/^<|>$/g, '') : null;
     return {
       index,

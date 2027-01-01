@@ -50,7 +50,7 @@ export function parseDateHeader(value: string): Date | undefined {
  * 邮件的日期：先看 Date 头，没有或认不出时用服务器的收信时间，都没有才返回 undefined。
  * 不能用 parsed.date：Date 头认不出时，mailparser 会填当前时间。
  */
-export function mailDate(parsed: ParsedMail | null, internalDate?: Date | string): Date | undefined {
+export function mailDate(parsed: Pick<ParsedMail, 'headerLines'> | null, internalDate?: Date | string): Date | undefined {
   const line = parsed?.headerLines.find((h) => h.key === 'date')?.line;
   const header = line?.slice(line.indexOf(':') + 1).replace(/\s+/g, ' ').trim();
   return (header ? parseDateHeader(header) : undefined) ?? validDate(internalDate);

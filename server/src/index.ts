@@ -12,6 +12,7 @@ import { backfillListInfo } from './services/subscriptions.js';
 import { backfillSecurity } from './services/security.js';
 import { backfillGrams } from './services/message-grams.js';
 import { backfillSearchText } from './services/search-text.js';
+import { backfillTnef } from './services/tnef-backfill.js';
 import { collectRawGarbage } from './services/raw-gc.js';
 import { syncBuiltins } from './services/catalog.js';
 import './services/notify.js';
@@ -42,10 +43,12 @@ startReports();
 startFollowUps();
 void backfillListInfo();
 // 没做过安全检测的邮件（功能上线前收到的、规则改过的）补算一遍，风险邮件列表才完整
-void backfillSecurity();
+const securityBackfill = backfillSecurity();
 // 中文短词搜索的索引：升级前收到的邮件在后台补建，建完之前搜索照旧
 // 旧版本只索引长邮件的前 30,000 个字符，接着把这些邮件补齐
-void backfillGrams().then(backfillSearchText);
+const searchBackfill = backfillGrams().then(backfillSearchText);
+// 拆开旧邮件里的 winmail.dat 会重写附件列表、搜索全文和安全检测，等上面几项做完再开始
+void Promise.all([securityBackfill, searchBackfill]).then(backfillTnef);
 // 过期的授权码 / 令牌本来就不会被接受，这里只回收空间
 // OAuth 可在网页上随时开启，过期记录的清理一直跑（没有记录时只是一条空 DELETE）
 const oauthPurge = setInterval(() => void purgeExpiredOAuthPayloads().catch(() => {}), 3600_000);
