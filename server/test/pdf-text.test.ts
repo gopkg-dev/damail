@@ -88,6 +88,17 @@ describe('readPdfText', () => {
     assert.equal((await readPdfText(pdf([show('A-A')], font))).text, 'A\ufffdA');
   });
 
+  test('同一行里往回写的文字用空格隔开，字距微调不受影响', async () => {
+    const at = (x: number, s: string) => `1 0 0 1 ${x} 700 Tm (${s}) Tj`;
+    const row = `BT /F1 12 Tf ${at(400, '12.34')} ${at(200, '56.789')} ${at(150, '2')} ET`;
+    assert.equal((await readPdfText(pdf([row]))).text, '12.34 56.789 2');
+    // 整行旋转 90 度
+    const up = (y: number, s: string) => `0 1 -1 0 300 ${y} Tm (${s}) Tj`;
+    assert.equal((await readPdfText(pdf([`BT /F1 12 Tf ${up(400, '12.34')} ${up(200, '56.789')} ET`]))).text, '12.34 56.789');
+    // Helvetica 12 号的 AB 宽约 16，下一段往回 2
+    assert.equal((await readPdfText(pdf([`BT /F1 12 Tf ${at(40, 'AB')} ${at(54, 'CD')} ET`]))).text, 'ABCD');
+  });
+
   test('文字过长时截断，页数仍是总页数', async () => {
     const res = await readPdfText(pdf([show('a'.repeat(60))], [FONT], 5), { chars: 100 });
     assert.deepEqual([res.text.length, res.pageCount, res.stopped], [100, 5, 'limit']);

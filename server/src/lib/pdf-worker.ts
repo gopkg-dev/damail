@@ -15,6 +15,22 @@ import type { PdfJob, PdfMessage } from './pdf-text.js';
 const { data, cMapUrl, maxChars } = workerData as PdfJob;
 const send = (m: PdfMessage) => parentPort!.postMessage(m);
 
+type Item = { str: string; dir: string; transform: number[]; width: number; height: number; hasEOL: boolean };
+
+/**
+ * 后一段是不是从前一段末尾往回跳着写的。表格常常先写右边的列再写左边的，
+ * PDF.js 只在往前隔开时补空格，往回跳时两列的数字会连成一个
+ */
+function jumpsBack(prev: Item, next: Item) {
+  if (prev.dir !== 'ltr' || next.dir !== 'ltr') return false;
+  const [a, b, , , x, y] = prev.transform as [number, number, number, number, number, number];
+  const scale = Math.hypot(a, b);
+  if (!scale) return false;
+  // 沿文字方向算距离，旋转过的文字也适用；字距微调只会往回一点点，不算
+  const advance = ((next.transform[4]! - x) * a + (next.transform[5]! - y) * b) / scale;
+  return advance - prev.width < -0.5 * (prev.height || scale);
+}
+
 async function extract() {
   // 没有内嵌字体的中文 PDF 要靠 CMap 才能把编码换成文字
   const doc = await getDocument({ data, cMapUrl, cMapPacked: true, verbosity: 0 }).promise;
@@ -24,12 +40,27 @@ async function extract() {
     const page = await doc.getPage(n);
     const reader = page.streamTextContent().getReader();
     let empty = true;
+    // 当前行里上一段有内容的文字；换行后清空
+    let prev: Item | null = null;
+    let spaced = true;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      const text = (value.items as { str?: string; hasEOL?: boolean }[]).map((i) => (i.str ?? '') + (i.hasEOL ? '\n' : '')).join('')
-        // 有的 PDF（如 Stripe 发票）把连字符的文字对照写成了空字符，换成 � 才看得出这里少了字
-        .replaceAll('\0', '\ufffd');
+      let text = '';
+      for (const item of value.items as Item[]) {
+        if (item.str) {
+          if (prev && !spaced && !/^\s/.test(item.str) && jumpsBack(prev, item)) text += ' ';
+          text += item.str;
+          spaced = /\s$/.test(item.str);
+          if (item.str.trim()) prev = item;
+        }
+        if (item.hasEOL) {
+          text += '\n';
+          prev = null;
+        }
+      }
+      // 有的 PDF（如 Stripe 发票）把连字符的文字对照写成了空字符，换成 � 才看得出这里少了字
+      text = text.replaceAll('\0', '\ufffd');
       if (!text) continue;
       const chunk = empty && left < maxChars ? `\n\n${text}` : text;
       empty = false;
