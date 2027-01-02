@@ -25,6 +25,13 @@ When you enter servers by hand, select SSL/TLS for ports 465 and 993. Leave it o
 
 If your server cannot reach a provider directly (for example Gmail from mainland China), add an HTTP or SOCKS proxy under **Settings → Proxies** and select it in the mailbox settings. See [Proxies](/docs/proxies/).
 
+## Free Custom Domain Email (Other IMAP)
+
+In [Free Custom Domain Email](https://freecustomdomain.email/), create a password for the mailbox under **Mail apps**. In DaMail, select **Other IMAP** and use your full mailbox address and that app password for both servers.
+
+- Incoming IMAP: `mail.freecustomdomain.email`, port `993`, SSL/TLS enabled.
+- Outgoing SMTP: `mail.freecustomdomain.email`, port `465`, SSL/TLS enabled.
+
 ## Outlook / Microsoft 365 (OAuth2)
 
 1. Create an app in [Microsoft Entra app registrations](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade); for account types choose “Accounts in any organizational directory and personal Microsoft accounts”
